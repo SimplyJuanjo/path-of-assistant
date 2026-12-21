@@ -53,6 +53,9 @@ from app.mobalytics_parser import fetch_and_parse_mobalytics_build
 from app.overlay_state import overlay_hub
 from app.passive_tree import get_passive_tree
 from app.pob_engine import pob_engine
+from app.pob_auto import CharacterSync
+from app.pob_snapshot import SnapshotError
+from app.poe_character_api import CharacterAPIError
 from app.pob_parser import (
     POB_SLOT_MAP,
     cache_build_xml,
@@ -94,10 +97,14 @@ async def lifespan(_app: FastAPI):
     clear_restart_flag()
     overlay_hub.poll_client_log()
     poll_task = asyncio.create_task(_client_log_poll_loop())
+    sync_task = asyncio.create_task(character_sync.run())
     try:
         yield
     finally:
         poll_task.cancel()
+        sync_task.cancel()
+        await asyncio.gather(sync_task, return_exceptions=True)
+        await character_sync.close()
         try:
             await poll_task
         except asyncio.CancelledError:
@@ -863,7 +870,13 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     )
     if req.session_id and not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    chat_build = await _with_skill_details(_chat_build_with_snapshot(req.loaded_build, session))
+    stored = (session or {}).get("loaded_build") or {}
+    sync = _linked_character(session)
+    if sync:
+        # A browser can submit a reduced or stale copy around a build_updated event.
+        chat_build = await _with_skill_details(stored)
+    else:
+        chat_build = await _with_skill_details(_chat_build_with_snapshot(req.loaded_build, session))
     # Where the agent's `equip-compared` tool reaches this server: the port it is bound to
     # (never the Host header, which the caller controls).
     server_port = (request.scope.get("server") or (None, None))[1]
@@ -887,7 +900,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             images=req.images,
             api_base_url=api_base_url,
             compare_items=compare_items,
-            game_state=overlay_hub.poll_client_log(),
+            game_state={**overlay_hub.poll_client_log(), **sync},
         ):
             yield event
 
@@ -985,35 +998,54 @@ async def codex_session(session_id: str):
     return await codex_chats.chat_history(session)
 
 
-@app.get("/api/overlay/state")
-async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
-    """Return a lightweight HUD snapshot (active build stats, equipped gear, Client.txt status, last compare)."""
-    client_log_state = overlay_hub.poll_client_log()
-    active_session = _resolve_active_overlay_session(session_id)
-    same_session = not session_id or overlay_hub.latest_comparison_meta.get("session_id") == session_id
-
-    build_summary = None
-    if active_session and active_session.get("loaded_build"):
-        lb = active_session["loaded_build"]
+def _hud_build(lb: dict | None, session: dict | None = None) -> dict | None:
+    if lb:
+        memory = (session or {}).get("character_memory") or {}
         v0 = (lb.get("variants") or [{}])[0] if lb.get("variants") else {}
         passives = v0.get("passives") or {}
-        build_summary = {
-            "title": lb.get("title") or active_session.get("env_title") or "Loaded Build",
+        return {
+            "title": lb.get("title") or (session or {}).get("env_title") or "Loaded Build",
             "url": lb.get("url") or "",
-            "class_name": lb.get("class_name") or active_session.get("character_memory", {}).get("class_name") or "",
-            "ascendancy": lb.get("ascendancy") or active_session.get("character_memory", {}).get("ascendancy") or "",
+            "class_name": lb.get("class_name") or memory.get("class_name") or "",
+            "ascendancy": lb.get("ascendancy") or memory.get("ascendancy") or "",
             "level": lb.get("level"),
             "pob_stats": lb.get("pob_stats") or {},
             "pob_config": lb.get("pob_config") or {},
             "guide_notes": lb.get("guide_notes") or "",
             "items": v0.get("items") or [],
             "swap_items": v0.get("swap_items") or [],
+            "weapon_set": v0.get("weapon_set"),
             "skills": v0.get("skills") or [],
             "keystones": passives.get("keystones") or [],
             "notables": (passives.get("notables") or [])[:16],
+            "selected_ids": passives.get("selected_ids") or [],
             # Items equipped from the overlay since the last PoB2 import (see /api/overlay/equip-item)
             "local_changes": list(lb.get("local_changes") or []),
         }
+    return None
+
+
+def _linked_character(session: dict | None) -> dict:
+    build = (session or {}).get("loaded_build") or {}
+    if not str(build.get("url", "")).startswith("pob2://linked/"):
+        return {}
+    link = session_store.pob_link(session["id"])
+    if not link or link["build"].get("url") != build["url"]:
+        return {}
+    result = {"character_sync": character_sync.summary(session["id"], link)}
+    if build.get("local_changes"):
+        result["actual_character"] = link["build"]
+    return result
+
+
+@app.get("/api/overlay/state")
+async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
+    """Return the active build and, during a local simulation, the actual character separately."""
+    client_log_state = overlay_hub.poll_client_log()
+    active_session = _resolve_active_overlay_session(session_id)
+    same_session = not session_id or overlay_hub.latest_comparison_meta.get("session_id") == session_id
+    build_summary = _hud_build((active_session or {}).get("loaded_build"), active_session)
+    sync = _linked_character(active_session)
 
     return {
         "sessions": session_store.list_sessions(),
@@ -1029,6 +1061,8 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
             else None
         ),
         "build": build_summary,
+        "character_sync": sync.get("character_sync"),
+        "actual_character": _hud_build(sync.get("actual_character")),
         "client_log": client_log_state,
         "preferences": dict(overlay_hub.preferences),
         "latest_comparison": overlay_hub.latest_comparison if same_session else None,
@@ -1451,6 +1485,48 @@ def _publish_build_updated(session_id: str, build: dict) -> None:
     )
 
 
+def _character_changed(sid: str, build: dict, simulated: bool) -> None:
+    if simulated:
+        build = (session_store.get_session(sid, False, True) or {}).get("loaded_build") or {}
+    elif overlay_hub.latest_comparison_meta.get("session_id") == sid:
+        overlay_hub.clear_comparison()
+    _publish_build_updated(sid, build)
+
+
+character_sync = CharacterSync(session_store, _local_change_lock, _character_memory_from_build, _character_changed)
+
+
+class CharacterSyncRequest(BaseModel):
+    action: Literal["link", "unlink", "authorize"]
+    identity: str = Field(default="", max_length=64)
+
+
+@app.get("/api/pob/auto/{session_id}", dependencies=[Depends(codex_chats.local_request)])
+async def character_sync_status(session_id: str):
+    try:
+        return await character_sync.status(session_id)
+    except KeyError:
+        raise HTTPException(404, "Sesión inexistente.") from None
+
+
+@app.post("/api/pob/auto/{session_id}", dependencies=[Depends(codex_chats.local_request)])
+async def change_character_sync(session_id: str, req: CharacterSyncRequest):
+    try:
+        if req.action == "link":
+            await character_sync.link(session_id, req.identity)
+        elif req.action == "unlink":
+            await character_sync.unlink(session_id)
+        else:
+            await character_sync.authorize(session_id)
+    except SnapshotError:
+        raise HTTPException(409, "Falta una respuesta completa de PoB2.") from None
+    except CharacterAPIError:
+        raise HTTPException(409, "No se pudo iniciar la autorización de GGG para esta aplicación.") from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return await character_sync_status(session_id)
+
+
 async def _local_changes_replaced(session_id: str, build: dict) -> None:
     """After Refresh PoB2 replaced local changes: drop the "equipped" mark from the card on screen."""
     try:
@@ -1628,6 +1704,8 @@ async def _equip_item_into_session(session_id: str, raw_text: str, slot: str) ->
             "equipped_items": _character_memory_from_build(new_build)["equipped_items"],
         }
         session_store.update_session(session_id, character_memory=memory, loaded_build=new_build)
+        if _linked_character(session):
+            character_sync.states[session_id] = "simulation"
         comparison = await _refresh_comparison_card(session_id, new_build, new_xml, change)
         _publish_build_updated(session_id, new_build)
         replaced_text = f", replacing {change['replaced']}" if change["replaced"] else ""
@@ -1656,7 +1734,8 @@ async def _undo_local_changes(session_id: str) -> dict[str, Any]:
         changes = list(loaded_build.get("local_changes") or [])
         if not changes:
             raise LocalChangeRefused("no_local_changes", "This session has no local changes to undo.")
-        base_path = str(loaded_build.get("local_changes_base_xml_path") or "")
+        actual = _linked_character(session).get("actual_character")
+        base_path = str(actual["pob_xml_path"] if actual else loaded_build.get("local_changes_base_xml_path") or "")
         try:
             base_xml = Path(base_path).read_text(encoding="utf-8", errors="replace") if base_path else ""
         except OSError:
@@ -1667,13 +1746,16 @@ async def _undo_local_changes(session_id: str) -> dict[str, Any]:
                 "The build from before the local changes is no longer on disk. Press Refresh PoB2 to load "
                 "the build saved in PoB2 instead.",
             )
-        restored = await rebuild_build_from_xml(base_xml, loaded_build)
+        restored = actual or await rebuild_build_from_xml(base_xml, loaded_build)
         if not restored.get("pob_xml_path"):
             raise LocalChangeRefused("snapshot_failed", "The original build could not be restored.")
         memory = {
             **session["character_memory"],
             "equipped_items": _character_memory_from_build(restored)["equipped_items"],
         }
+        if actual:
+            memory.update({k: v for k, v in _character_memory_from_build(actual).items() if k != "notes"})
+            character_sync.states[session_id] = "ready"
         session_store.update_session(session_id, character_memory=memory, loaded_build=restored)
         comparison = await _refresh_comparison_card(session_id, restored, base_xml, None)
         _publish_build_updated(session_id, restored)

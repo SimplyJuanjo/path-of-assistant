@@ -3423,6 +3423,20 @@ async def _answer_chat_turn(
             + "\n```"
         )
 
+    if game_state and game_state.get("character_sync"):
+        sync = game_state["character_sync"]
+        when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(sync["snapshot_at"])) if sync.get("snapshot_at") else "unknown"
+        precomputed_blocks.append(
+            f"PoE character snapshot ({sync['source']}, {when}). {sync['message']} "
+            "This is the most recent validated snapshot. Do not claim it reflects later changes."
+        )
+        if game_state.get("actual_character"):
+            precomputed_blocks.append(
+                "The loaded build is a local simulation. The actual character at the last sync follows separately.\n"
+                + _format_compact_build(game_state["actual_character"]).replace(
+                    "## LOADED BUILD CONTEXT", "## ACTUAL CHARACTER AT LAST SYNC", 1
+                )
+            )
     if game_state and game_state.get("zone"):
         where = {k: game_state[k] for k in ("zone", "area_level", "character_level") if game_state.get(k)}
         precomputed_blocks.append(

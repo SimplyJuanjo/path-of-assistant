@@ -199,7 +199,16 @@ def main() -> int:
         try:
             req = json.loads(line)
             op = req.get("op")
-            if op == "load":
+            if op == "import_character":
+                # PoB's Lua errors can contain fragments of the character.
+                # Keep diagnostics generic at the worker boundary.
+                try:
+                    arg = json.dumps(req["character"], ensure_ascii=False, allow_nan=False)
+                    xml = lua.call("poa_import_character", arg)
+                    _reply({"ok": True, "xml": xml})
+                except Exception:
+                    _reply({"ok": False, "error": "PoB2 could not import this character."})
+            elif op == "load":
                 _reply(json.loads(lua.call("poa_load_build", str(req.get("xml") or ""))))
             elif op == "compare":
                 _reply(json.loads(lua.call("poa_compare", str(req.get("item") or ""))))

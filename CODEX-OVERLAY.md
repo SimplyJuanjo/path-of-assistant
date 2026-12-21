@@ -7,8 +7,24 @@ Abre el proyecto en Codex y ejecuta `launch_overlay.vbs`. El overlay arranca el 
 1. Con PoE 2 en primer plano, abre el panel con la tecla que hayas configurado. Selecciona **Quick AI**.
 2. Usa **Nuevo chat** para separar personajes o ideas de grupo. El primer envío crea un hilo de Codex en la carpeta del proyecto. **Vincular chat** recupera un hilo existente de esa misma carpeta en su propia sesión. **Abrir en Codex** abre el hilo vinculado. Si aún no has enviado nada, abre un borrador independiente.
 3. Prueba «Dame una pista sin spoilers y una prueba de dos minutos». Para estudiar sinergias marca **Theorycraft**. Con los perfiles activos, las consultas normales y rápidas piden esfuerzo bajo y prioridad Fast. Theorycraft pide esfuerzo alto y servicio estándar. La disponibilidad depende de la cuenta y del modelo.
-4. Copia un objeto con **Ctrl+C** en el juego. La comparación usa la sesión seleccionada. Para calcular el efecto sobre tu personaje, importa y guarda la build en Path of Building 2 y sincronízala con esa sesión.
+4. Copia un objeto con **Ctrl+C** en el juego. Para calcular el efecto sobre tu personaje, vincúlalo a la sesión seleccionada como se explica abajo.
 5. Puedes continuar el mismo hilo en Codex. El overlay consulta los últimos 40 turnos al recuperar el foco y cada seis segundos con el chat visible e inactivo. Si el escritorio conserva una vista antigua, vuelve a abrir el hilo. Los mensajes anteriores a la primera vinculación se conservan en la base de datos local.
+
+### Vincular el personaje
+
+1. En Path of Building 2 (PoB2), autoriza el acceso habitual, selecciona tu personaje y ejecuta la importación de equipo y habilidades o la del árbol. Basta una descarga completa. Puedes dejar la build sin guardar.
+2. En **Quick AI**, elige un chat sin otra build. En **Build & HUD → Sincronizar personaje**, comprueba el nombre y la liga y pulsa **Vincular**. Si solo has abierto la lista de personajes, haz una importación completa en PoB2.
+3. Mira la antigüedad de la foto en **Quick AI** y pregunta «¿Qué soportes llevo ahora?». Para obtener una foto nueva con el acceso de PoB2, vuelve a importar desde PoB2. El asistente revisa el archivo cada dos segundos y recalcula los cambios en segundo plano, incluso dentro de la misma zona y al mismo nivel. Puedes saltarte **Ctrl+S** y **Refresh PoB2**. Este último botón carga el XML guardado por el usuario.
+
+Este flujo local depende de `poe_api_response.json` de PoB2, comprobado con la versión 0.27.0 en Windows. El archivo recoge la última respuesta y puede cambiar de formato. El asistente conserva la última foto válida si recibe una lista, una respuesta incompleta o un personaje de otra liga o identidad. Los eventos de nivel y zona del juego no incluyen el equipo.
+
+Las simulaciones del overlay se mantienen por separado. Mientras simulas, el chat puede ver ambas versiones. Al deshacer los cambios locales con el personaje vinculado recuperas su última foto válida. **Desvincular** detiene la actualización y deja la build en el chat. Usa otro chat para otro personaje.
+
+### Descarga periódica opcional para una aplicación registrada
+
+El acceso de PoB2 pertenece a PoB2. Para que este fork solicite datos nuevos por su cuenta hace falta que GGG registre el producto como cliente público con `account:characters` y la URL de retorno `http://127.0.0.1:17865/callback`. Consulta la [política de aplicaciones](https://www.pathofexile.com/developer/docs) y el [flujo de autorización](https://www.pathofexile.com/developer/docs/authorization).
+
+Solo con ese registro, configura `POE2_OAUTH_CLIENT_ID` y `POE2_OAUTH_CONTACT` en `backend/.env`, reinicia el servidor y pulsa **Autorizar en GGG** en el chat vinculado. El puerto puede ajustarse con `POE2_OAUTH_REDIRECT_PORT` si coincide con el registrado. Solo se autoriza un chat a la vez. Las credenciales se mantienen en memoria y hay que autorizar otra vez al reiniciar. Las consultas se espacian al menos dos minutos y se aplazan si el servidor aplica límites. La antigüedad indica cuándo se obtuvo la respuesta. El juego puede tardar en reflejar un cambio en el servidor.
 
 ### Cuando el escritorio mantiene abierto el hilo
 

@@ -170,6 +170,10 @@ class PobEngineError(RuntimeError):
     pass
 
 
+class EngineUnavailable(PobEngineError):
+    """The local PoB2 worker is missing or could not complete a request."""
+
+
 class PobEngine:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -358,6 +362,35 @@ class PobEngine:
                     self._fail("engine", exc)
             self._back_off("PoB2 failed twice in a row")
             return None
+
+    def import_character(self, character: dict) -> str:
+        """Convert the PoB2 character response to build XML without opening a save."""
+        if not (
+            isinstance(character, dict)
+            and isinstance(character.get("class"), str) and character["class"].strip()
+            and type(character.get("level")) is int and 1 <= character["level"] <= 100
+            and isinstance(character.get("passives"), dict)
+            and isinstance(character["passives"].get("hashes"), list)
+            and all(isinstance(character.get(k), list) for k in ("equipment", "skills", "jewels"))
+        ):
+            raise PobEngineError("Invalid or incomplete PoB2 character data.")
+        if not self.available():
+            raise EngineUnavailable("Path of Building 2 is unavailable.")
+        # Account, character identity and metadata are not needed by the importer.
+        data = {k: character[k] for k in ("class", "level", "passives", "equipment", "skills", "jewels")}
+        with self._lock:
+            try:
+                self._ensure_started()
+                # The import always creates a fresh build, even if it then fails.
+                self._loaded_key = None
+                result = self._request({"op": "import_character", "character": data}, LOAD_TIMEOUT_S)
+            except (PobEngineError, OSError):
+                self._kill()
+                raise EngineUnavailable("PoB2 could not run the character importer.") from None
+        xml = result.get("xml")
+        if not result.get("ok") or not isinstance(xml, str) or "<PathOfBuilding2>" not in xml:
+            raise PobEngineError("PoB2 could not import this character.")
+        return xml
 
     def compare_item(self, build_xml: str, item_text: str) -> dict[str, Any] | None:
         """Equip ``item_text`` in ``build_xml`` with PoB2 and return before/after stats per slot."""

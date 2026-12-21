@@ -122,6 +122,15 @@ class SessionStore:
                     local_history_until REAL NOT NULL
                 )"""
             )
+            # The actual character stays separate while the user simulates an item.
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS pob_sync_links (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                    identity TEXT NOT NULL, name TEXT NOT NULL, league TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL DEFAULT '', snapshot_at REAL, updated_at REAL,
+                    source TEXT NOT NULL DEFAULT 'local', build_json TEXT NOT NULL DEFAULT ''
+                )"""
+            )
             # The build guide file added to an environment (or to one General session)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS build_guides (owner TEXT PRIMARY KEY, guide_json TEXT NOT NULL)"
@@ -290,6 +299,75 @@ class SessionStore:
                 ),
             )
         return self.get_session(session_id, include_messages=True, include_build=True)
+
+    def pob_links(self) -> list[dict]:
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT session_id, identity, name, league, fingerprint, snapshot_at, updated_at, source "
+                "FROM pob_sync_links"
+            )]
+
+    def pob_link(self, sid: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pob_sync_links WHERE session_id=?", (sid,)).fetchone()
+        if not row:
+            return None
+        link = dict(row)
+        link["build"] = _load_build(link.pop("build_json") or "{}")
+        return link
+
+    def link_character(self, sid: str, identity: str, name: str, league: str) -> bool:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT loaded_build_json FROM sessions WHERE id=?", (sid,)).fetchone()
+            if not row:
+                return False
+            current = _load_build(row[0] or "{}")
+            if current and current.get("url") != f"pob2://linked/{identity}":
+                return False
+            return bool(conn.execute(
+                "INSERT OR IGNORE INTO pob_sync_links(session_id,identity,name,league) VALUES(?,?,?,?)",
+                (sid, identity, name, league),
+            ).rowcount)
+
+    def unlink_character(self, sid: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM pob_sync_links WHERE session_id=?", (sid,))
+
+    def save_character_snapshot(self, sid: str, snapshot, source: str, build: dict, memory: dict) -> str:
+        """Check identity, age and the current build under the same write lock as the update."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT l.*, s.loaded_build_json, s.character_memory FROM pob_sync_links l "
+                "JOIN sessions s ON s.id=l.session_id WHERE l.session_id=?", (sid,),
+            ).fetchone()
+            if not row or row["identity"] != snapshot.identity or row["league"] != snapshot.league:
+                return "other_character"
+            current = _load_build(row["loaded_build_json"] or "{}")
+            if current and current.get("url") != build["url"]:
+                return "manual_build"
+            if row["snapshot_at"] and snapshot.mtime < row["snapshot_at"]:
+                return "stale"
+            simulated = bool(current.get("local_changes"))
+            if row["fingerprint"] == snapshot.fingerprint and row["build_json"]:
+                conn.execute("UPDATE pob_sync_links SET snapshot_at=?,source=?,name=? WHERE session_id=?",
+                             (snapshot.mtime, source, snapshot.name, sid))
+                return "unchanged"
+            now = time.time()
+            encoded = json.dumps(build, ensure_ascii=False, allow_nan=False)
+            conn.execute(
+                "UPDATE pob_sync_links SET fingerprint=?,snapshot_at=?,updated_at=?,source=?,name=?,build_json=? "
+                "WHERE session_id=?", (snapshot.fingerprint, snapshot.mtime, now, source, snapshot.name, encoded, sid),
+            )
+            if simulated:
+                return "simulation"
+            existing = json.loads(row["character_memory"] or "{}")
+            # Notes and the user's environment, guides, chat and ordering are independent of gear.
+            existing.update({k: v for k, v in memory.items() if k != "notes"})
+            conn.execute("UPDATE sessions SET loaded_build_json=?, character_memory=? WHERE id=?",
+                         (encoded, json.dumps(existing, ensure_ascii=False), sid))
+            return "ready"
 
     def delete_session(self, session_id: str) -> bool:
         with self._connect() as conn:

@@ -56,6 +56,7 @@ import ComparisonCard from "./ComparisonCard";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
 import OverlayChatControls, { ChatAction } from "./OverlayChatControls";
+import OverlayPoB2Sync from "./OverlayPoB2Sync";
 import OverlayVoice from "./OverlayVoice";
 
 type OverlayMode = "mini" | "compare" | "drawer";
@@ -152,6 +153,7 @@ export default function OverlayHUD() {
 
   // Sync & settings state
   const [isRefreshingPoB, setIsRefreshingPoB] = useState(false);
+  const [syncRevision, setSyncRevision] = useState(0);
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [customLogPath, setCustomLogPath] = useState<string>("");
 
@@ -507,8 +509,9 @@ export default function OverlayHUD() {
           setCompareError("");
           setEquipError("");
         } else if (msg.type === "build_updated") {
-          // An item was equipped (here or by the chat assistant), undone, or replaced by Refresh PoB2
-          if (actionPending.current || msg.payload?.session_id !== selectedSessionIdRef.current) return;
+          if (msg.payload?.session_id !== selectedSessionIdRef.current) return;
+          setSyncRevision((n) => n + 1);
+          if (actionPending.current) return;
           loadState(selectedSessionIdRef.current || null);
         } else if (msg.type === "item_compared" && msg.payload?.comparison && msg.payload?.update) {
           // Background result (e.g. PoB2 character DPS of a translated item): refresh the card only
@@ -629,6 +632,7 @@ export default function OverlayHUD() {
     try {
       const res = await syncLocalPoB2Build(selectedSessionId || undefined);
       await loadState(res.session?.id || selectedSessionId);
+      setSyncRevision((n) => n + 1);
       flashNotice(
         res.replaced_local_changes
           ? `PoB2 build synced! It replaced ${res.replaced_local_changes} local change${
@@ -953,6 +957,9 @@ export default function OverlayHUD() {
     sendOverlayPrompt(askAboutComparison(comparison).prompt, true, "fast");
   }, [comparison, sendOverlayPrompt, setMode]);
 
+  const snapshotLevel = state?.active_session?.id === selectedSessionId
+    ? Number((state?.actual_character ?? state?.build)?.level) || null
+    : null;
   const pobOff = state?.build?.pob_stats?.offence;
   const pobDef = state?.build?.pob_stats?.defence;
   const pobRes = state?.build?.pob_stats?.resistances;
@@ -1124,7 +1131,7 @@ export default function OverlayHUD() {
             Hover any item in PoE 2 and press <kbd className="rounded border border-[#4c2d23] bg-[#1a0f10] px-1.5 py-0.5 font-mono text-[11px] text-[#dfba78]">Ctrl+C</kbd>
           </p>
           <p className="mt-1 text-[11px] text-[#a69590]">
-            Instant weapon DPS, defences, and live PoB2 resistance cap delta against your equipped gear.
+            Compara el DPS, las defensas y las resistencias con el equipo de tu build de PoB2.
           </p>
           <button
             type="button"
@@ -1262,7 +1269,7 @@ export default function OverlayHUD() {
         </div>
       </div>
 
-      {/* Live PoB2 Stat Strip */}
+      {/* PoB2 snapshot stats */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#241416] bg-[#0f0809] px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
           {pobOff?.dps ? (
@@ -1405,6 +1412,15 @@ export default function OverlayHUD() {
             theorycraft={theorycraft}
             onTheorycraftChange={setTheorycraft}
             onAction={handleChatAction}
+          />
+          <OverlayPoB2Sync
+            key={`sync-${selectedSessionId}`}
+            sessionId={selectedSessionId}
+            revision={syncRevision}
+            disabled={sessionLocked}
+            clientLog={clientLog}
+            snapshotLevel={snapshotLevel}
+            onShowSettings={() => setDrawerTab("build")}
           />
           {(historyError || chatError) && (
             <div role="alert" className="flex max-h-20 items-start gap-2 overflow-auto bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-200">
@@ -1550,12 +1566,13 @@ export default function OverlayHUD() {
           <div className="rounded-lg border border-[#382123] bg-[#110809] p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="font-serif text-xs font-semibold text-[#dfba78]">
-                Active Build Environment
+                Sesión activa
               </span>
               <button
                 type="button"
                 disabled={sessionLocked}
                 onClick={handleRefreshPoB}
+                title="Cargar la última build guardada como XML en PoB2"
                 className="inline-flex items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${isRefreshingPoB ? "animate-spin" : ""}`} />
@@ -1604,7 +1621,7 @@ export default function OverlayHUD() {
               </select>
             ) : (
               <p className="text-[11px] text-[#9b8984]">
-                Click <strong>Refresh PoB2</strong> or import a build in the main workspace.
+                Crea una sesión en Quick AI para vincular un personaje o pulsa <strong>Refresh PoB2</strong> para cargar el último XML guardado.
               </p>
             )}
 
@@ -1632,6 +1649,15 @@ export default function OverlayHUD() {
               </div>
             )}
           </div>
+
+          <OverlayPoB2Sync
+            key={`sync-${selectedSessionId}`}
+            sessionId={selectedSessionId}
+            revision={syncRevision}
+            disabled={sessionLocked}
+            clientLog={clientLog}
+            snapshotLevel={snapshotLevel}
+          />
 
           {/* Client.txt Live Tracker */}
           <div className="rounded-lg border border-[#382123] bg-[#110809] p-3">

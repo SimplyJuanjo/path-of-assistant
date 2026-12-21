@@ -11,7 +11,9 @@
 # Path of Assistant
 
 **Local-first Path of Exile 2 build workspace, Path of Building 2 companion & AI mechanics advisor.**
-100% ToS-safe · Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engines.
+Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engines.
+
+This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
 <p>
   <a href="https://github.com/ariftahab/path-of-assistant/releases/latest"><img src="https://img.shields.io/github/v/release/ariftahab/path-of-assistant?style=flat-square&color=9a2c2c&labelColor=161113&label=release" alt="Latest release" /></a>

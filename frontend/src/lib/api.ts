@@ -439,6 +439,46 @@ export async function getGemDetails(
   return data.gems ?? {};
 }
 
+export interface PoB2SyncStatus {
+  enabled: boolean;
+  name: string | null;
+  league: string | null;
+  state: string;
+  updated_at: number | null;
+  snapshot_at: number | null;
+  candidate: { name: string; league: string; identity: string } | null;
+  api_configured: boolean;
+  authorized: boolean;
+  source: "local" | "api";
+  message: string;
+}
+
+export type PoB2SyncAction =
+  | { action: "link"; identity: string }
+  | { action: "unlink" }
+  | { action: "authorize" };
+
+export async function requestPoB2Sync(
+  sessionId: string,
+  signal: AbortSignal,
+  action?: PoB2SyncAction
+): Promise<PoB2SyncStatus> {
+  const res = await fetch(`${API_BASE}/api/pob/auto/${encodeURIComponent(sessionId)}`, {
+    signal,
+    cache: "no-store",
+    ...(action && {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action),
+    }),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : `Error de sincronización (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function syncLocalPoB2Build(
   sessionId?: string | null,
   filePath?: string | null
@@ -728,6 +768,7 @@ export interface OverlayStateResponse {
     character_memory: CharacterMemory;
   } | null;
   build: OverlayBuildSummary | null;
+  actual_character?: OverlayBuildSummary | null;
   client_log: ClientLogState;
   preferences: OverlayPreferences;
   latest_comparison: OverlayComparisonResult | null;

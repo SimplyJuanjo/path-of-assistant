@@ -37,7 +37,7 @@ def _item(item: dict) -> dict:
 
 
 def _build(build: dict) -> dict:
-    out = _fields(build, "class_name", "ascendancy", "level")
+    out = _fields(build, "class_name", "ascendancy", "level", "weapon_set")
     stats = build.get("pob_stats") or {}
     out["pob_stats"] = {
         "offence": _fields(stats.get("offence") or {}, "dps", "dps_source", "crit_chance", "hit_chance"),
@@ -47,12 +47,14 @@ def _build(build: dict) -> dict:
                                "fire_overcap", "cold_overcap", "lightning_overcap", "chaos_overcap"),
     }
     out["items"] = [_item(i) for i in (build.get("items") or [])[:24]]
+    out["swap_items"] = [_item(i) for i in (build.get("swap_items") or [])[:8]]
     out["skills"] = [
         {**_fields(s, "name", "level", "quality"), "supports": _names(s.get("supports") or [])}
         for s in (build.get("skills") or [])[:24]
     ]
     for kind in ("keystones", "notables"):
         out[kind] = _names(build.get(kind) or [])
+    out["selected_ids"] = [node for node in (build.get("selected_ids") or []) if str(node).isdigit()]
     return out
 
 
@@ -111,6 +113,8 @@ def overlay_context(session_id: str) -> dict[str, Any]:
             "overlay_running": state.get("overlay_running") is True,
             "client_log": _fields(log, "found", "zone", "area_level", "character_class", "character_level", "last_event_at"),
             "build": _build(build) if build else None,
+            "character_sync": _fields(state.get("character_sync") or {}, "source", "snapshot_at", "updated_at", "state", "message"),
+            "actual_character": _build(state["actual_character"]) if state.get("actual_character") else None,
             "latest_comparison": _comparison(card) if same_session else None,
             "latest_comparison_at": _fields(state, "latest_comparison_at").get("latest_comparison_at") if same_session else None,
         }

@@ -127,6 +127,18 @@ function require(name)
 	return l_require(name)
 end
 
+-- Do not run first-install actions, read user settings (also in portable
+-- installs), or let an import populate caches in the user's PoB directory.
+local openFile = io.open
+function io.open(path, mode)
+	local name = path:lower():match("[^/\\]+$")
+	if name == "settings.xml" or name == "first.run" then
+		return nil, "No such file or directory"
+	end
+	if mode and mode ~= "r" and mode ~= "rb" then return nil, "Read-only host" end
+	return openFile(path, mode)
+end
+
 dofile("Launch.lua")
 -- Skip the update check: never touch the install
 launch.CheckForUpdate = function() end
@@ -163,6 +175,46 @@ end
 
 local function currentBuild()
 	return mainObject.main.modes["BUILD"]
+end
+
+-- Follow ImportTab's own character-JSON import sequence on a fresh build.
+-- SaveDB composes XML in memory. SaveDBFile would write a PoB build to disk.
+function poa_import_character(argText)
+	local character = json.decode(argText)
+	character.name, character.league = "", "" -- used only for the window title
+	local passives = character.passives
+	for _, field in ipairs({ "jewel_data", "specialisations", "skill_overrides", "quest_stats" }) do
+		passives[field] = passives[field] or { }
+	end
+	-- PoB identifies re-imported items by uniqueID. Missing IDs would cause
+	-- each item to overwrite the previous one. Use local, disposable IDs.
+	local nextId = 0
+	local function numberItems(items)
+		for _, item in ipairs(items) do
+			nextId = nextId + 1
+			item.id = tostring(nextId)
+			if item.socketedItems then numberItems(item.socketedItems) end
+		end
+	end
+	numberItems(character.jewels)
+	numberItems(character.equipment)
+
+	mainObject.main:SetMode("BUILD", false, "Path of Assistant")
+	runCallback("OnFrame")
+	local build = currentBuild()
+	build.importTab:ImportPassiveTreeAndJewels(character)
+	build.calcsTab:BuildOutput()
+	build.importTab:ImportItemsAndSkills(character)
+	-- The GUI warns about skipped gems in a popup. Do not silently replace
+	-- a complete snapshot with a partial one when the local gem data is old.
+	local status = build.importTab.charImportStatus or ""
+	if status:sub(1, #colorCodes.WARNING) == colorCodes.WARNING then
+		error("Incomplete character import")
+	end
+	runCallback("OnFrame")
+	assert(build.calcsTab.mainOutput)
+	for _, item in pairs(build.itemsTab.items) do item.uniqueID = nil end
+	return assert(build:SaveDB("Path of Assistant"))
 end
 
 function poa_load_build(xmlText)
