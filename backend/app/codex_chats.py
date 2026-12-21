@@ -7,10 +7,11 @@ import contextlib
 import os
 import shutil
 import sys
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlencode
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -28,6 +29,15 @@ CODEX_ACTIONS = (
 )
 rpc = CodexRPC()
 _active: set[str] = set()
+_POLL_INTERVAL = 1.0
+_QUEUE_PICKUP_SECONDS = 30
+
+
+class _DesktopWriter(Exception):
+    """Another app-server owns this thread even though its last turn finished."""
+
+    def __init__(self, tid: str):
+        self.tid = tid
 
 
 def enabled() -> bool:
@@ -111,13 +121,17 @@ def _visible_messages(turns: list[dict]) -> list[dict]:
     return messages
 
 
-async def _recent(thread_id: str) -> tuple[list[dict], bool]:
-    thread = await _read(thread_id)
+async def _turns(thread_id: str, limit: int) -> list[dict]:
     result = await rpc.call("thread/turns/list", {
-        "threadId": thread_id, "sortDirection": "desc", "limit": 40,
+        "threadId": thread_id, "sortDirection": "desc", "limit": limit,
         "itemsView": "full", "deferImages": True,
     })
-    turns = result["data"]
+    return result["data"]
+
+
+async def _recent(thread_id: str) -> tuple[list[dict], bool]:
+    thread = await _read(thread_id)
+    turns = await _turns(thread_id, 40)
     busy = thread.get("status", {}).get("type") == "active" or bool(
         turns and turns[0].get("status") == "inProgress"
     )
@@ -152,6 +166,7 @@ async def _attach(session_id: str, model: str) -> tuple[str, bool]:
         # and web search available without loading unrelated app integrations.
         "config": {
             "web_search": "live",
+            "thread_unload_delay_secs": 0,
             "features": {"apps": False, "plugins": False, "memories": False},
         },
     }
@@ -175,11 +190,8 @@ async def _attach(session_id: str, model: str) -> tuple[str, bool]:
         try:
             await rpc.call("thread/resume", {**params, "threadId": tid, "excludeTurns": True})
         except CodexRPCError as exc:
-            if "already has an active writer" in str(exc):
-                raise CodexRPCError(
-                    "Otra instancia de Codex tiene abierto este hilo. Ciérralo allí y vuelve a enviar "
-                    "la pregunta desde Quick AI. También puedes abrir un chat nuevo."
-                ) from exc
+            if exc.code == -32600 and "already has an active writer" in str(exc):
+                raise _DesktopWriter(tid) from exc
             raise
         return tid, False
 
@@ -233,6 +245,53 @@ async def _events(events, thread_id: str, turn_id: str):
             return
 
 
+async def _desktop_turn(tid: str, inputs: list[dict]):
+    """Submit once to the owner. Never take its lock or interrupt its turns."""
+    client_id = str(uuid4())
+    # The queue only accepts user input. Do not promote private game context or
+    # untrusted tool output into a user instruction to the desktop agent.
+    result = await rpc.call("thread/queue/add", {
+        "threadId": tid, "clientUserMessageId": client_id, "input": inputs,
+    })
+    ticket = result["queuedSubmission"]["id"]
+    deadline = time.monotonic() + _QUEUE_PICKUP_SECONDS
+    try:
+        yield {"type": "status", "tool": "codex_queue", "label": "En cola en Codex…"}
+        while True:
+            await asyncio.sleep(_POLL_INTERVAL)
+            # A different process may see an unfinished turn as 'interrupted'
+            # while the owner is still generating. Only trust our exact client ID.
+            turns = await _turns(tid, 8)
+            turn = next((t for t in turns if any(
+                item.get("type") == "userMessage" and item.get("clientId") == client_id
+                for item in t.get("items", [])
+            )), None)
+            if turn is None:
+                if ticket and time.monotonic() >= deadline:
+                    raise CodexRPCError("Codex no ha recogido la pregunta. Comprueba el hilo antes de reintentar.")
+                continue
+            if ticket:
+                ticket = None
+                yield {"type": "status", "tool": "codex_queue", "label": "Codex está respondiendo…"}
+            if turn["status"] == "failed":
+                raise CodexRPCError((turn.get("error") or {}).get("message") or "Falló el turno de Codex.")
+            if turn["status"] == "completed":
+                answer = next((m["content"] for m in reversed(_visible_messages([turn]))
+                               if m["role"] == "assistant"), "")
+                if not answer:
+                    raise CodexRPCError("Codex terminó sin respuesta de texto.")
+                yield {"type": "_turn_result", "response": answer, "usage": {}}
+                return
+    finally:
+        if ticket:
+            # Only withdraw our *pending* submission. A claimed item is no
+            # longer in the queue, so this cannot cancel an active desktop turn.
+            with contextlib.suppress(CodexRPCError):
+                await rpc.call("thread/queue/delete", {
+                    "threadId": tid, "queuedSubmissionId": ticket,
+                }, timeout=3)
+
+
 async def run_project_turn(*, session_id: str, text: str, context: str, previous: str,
                            cutoff: float, images: list[str], model: str, profile, timeout: int):
     """Keep the user message clean. Supply game context separately for each turn."""
@@ -244,12 +303,21 @@ async def run_project_turn(*, session_id: str, text: str, context: str, previous
     try:
         async with asyncio.timeout(timeout):
             await _connect()
-            tid, created = await _attach(session_id, model)
+            inputs = [{"type": "text", "text": text}] + [{"type": "localImage", "path": p} for p in images]
+            try:
+                tid, created = await _attach(session_id, model)
+            except _DesktopWriter as owner:
+                async with contextlib.aclosing(_desktop_turn(owner.tid, inputs)) as queued:
+                    async for event in queued:
+                        if event["type"] == "_turn_result":
+                            session_store.append_message(session_id, "user", text)
+                        yield event
+                return
             if created and previous:
                 context = previous + "\n\n" + context
             params = {
                 "threadId": tid,
-                "input": [{"type": "text", "text": text}] + [{"type": "localImage", "path": p} for p in images],
+                "input": inputs,
                 "additionalContext": {"poe2": {"kind": "untrusted", "name": "path_of_assistant", "value": context}},
             }
             if profile:
@@ -257,6 +325,7 @@ async def run_project_turn(*, session_id: str, text: str, context: str, previous
             with rpc.notifications() as events:
                 started = await rpc.call("turn/start", params)
                 turn_id = started["turn"]["id"]
+                session_store.append_message(session_id, "user", text)
                 if created:
                     session_store.link_codex(session_id, tid, cutoff)
                     session = session_store.get_session(session_id, False, False)
@@ -353,13 +422,22 @@ async def chat_history(session: dict | None) -> dict:
         await _connect()
         messages, active = await _recent(link["thread_id"])
         busy = busy or active
-    if sid and (not link or link["local_history_until"]):
+    draft = None
+    if sid:
         # Retain earlier PoA-only messages without replaying Codex turns stored in both places.
         local = session_store.get_messages(sid)
+        # Older versions recorded a local question before Codex accepted it.
+        # Offer only the last recent unmatched attempt, never resend it automatically.
+        if link and not busy and local:
+            last = local[-1]
+            if (last["role"] == "user" and last["created_at"] >= link["local_history_until"]
+                    and time.time() - last["created_at"] < 86400
+                    and not any(m["role"] == "user" and m["content"] == last["content"] for m in messages)):
+                draft = last["content"]
         prefix = [{k: m[k] for k in ("id", "role", "content")} for m in local
                   if not link or m["created_at"] < link["local_history_until"]]
         messages = prefix + messages
     return {
         "enabled": enabled(), "session_id": sid, "thread_id": link["thread_id"] if link else None,
-        "messages": messages[-100:], "busy": busy,
+        "messages": messages[-100:], "busy": busy, "draft": draft,
     }

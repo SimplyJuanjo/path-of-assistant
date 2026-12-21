@@ -3498,7 +3498,9 @@ async def _answer_chat_turn(
 
         # Persist user message + auto-update session memory
         if session_id and active_session:
-            saved_user = session_store.append_message(session_id, "user", latest_user_text)
+            # The Codex project bridge records the prompt only once accepted.
+            if not project_chat:
+                session_store.append_message(session_id, "user", latest_user_text)
             # Only what the user states as their own is remembered: a pasted item, a passive or a
             # class that is merely asked about is not theirs (an imported build fills memory itself).
             build_ctx = loaded_build or {}
@@ -3596,7 +3598,7 @@ async def _answer_chat_turn(
                 project_events = codex_chats.run_project_turn(
                     session_id=session_id, text=latest_user_text or "Examina lo que he adjuntado.",
                     context="\n\n".join(b for b in blocks if b) or "No build loaded.",
-                    previous=_format_recent_history(history), cutoff=saved_user["created_at"],
+                    previous=_format_recent_history(history), cutoff=time.time(),
                     images=saved_image_paths or [], model=att_model, profile=attempt["codex_profile"],
                     timeout=cli_timeout,
                 )

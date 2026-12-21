@@ -164,6 +164,7 @@ export default function OverlayHUD() {
   }, [selectedSessionId]);
   const [theorycraft, setTheorycraft] = useState(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [queueLabel, setQueueLabel] = useState("");
   const [attachCompared, setAttachCompared] = useState<boolean>(true);
   const [isStartingChat, setIsStartingChat] = useState<boolean>(false);
   const [codex, setCodex] = useState<Omit<CodexSession, "messages"> | null>(null);
@@ -209,6 +210,7 @@ export default function OverlayHUD() {
         selectedSessionIdRef.current = id;
         setSelectedSessionId(id);
         setMessages([]);
+        setQueueLabel("");
         setCodex(null);
         setHistoryError("");
         setChatError("");
@@ -273,7 +275,7 @@ export default function OverlayHUD() {
       if (reading || stale()) return;
       reading = true;
       try {
-        const { messages: saved, ...info } = await getCodexSession(selectedSessionId, controller.signal);
+        const { messages: saved, draft, ...info } = await getCodexSession(selectedSessionId, controller.signal);
         if (stale()) return;
         if (!selectedSessionId && info.session_id) {
           await loadState(info.session_id);
@@ -281,6 +283,10 @@ export default function OverlayHUD() {
         }
         setCodex(info);
         setHistoryError("");
+        // An empty entry also counts as initialized: never refill a cleared draft on a poll.
+        if (selectedSessionId) {
+          setDrafts((prev) => selectedSessionId in prev ? prev : { ...prev, [selectedSessionId]: draft ?? "" });
+        }
         setMessages((prev) => (
           prev.length === saved.length && prev.every((m, i) =>
             m.id === saved[i].id && m.role === saved[i].role && m.content === saved[i].content
@@ -840,7 +846,16 @@ export default function OverlayHUD() {
       const controller = new AbortController();
       abortRef.current = controller;
       let id = selectedSessionId;
+      const turnId = crypto.randomUUID();
+      const userId = `u-${turnId}`;
+      const assistantId = `a-${turnId}`;
+      let receivedToken = false;
       const restoreDraft = () => {
+        setQueueLabel("");
+        const removeQuestion = !receivedToken;
+        setMessages((prev) => prev.filter((m) =>
+          m.id !== assistantId && !(removeQuestion && m.id === userId)
+        ));
         if (chatMode !== "fast") {
           setDrafts((prev) => prev[id] ? prev : { ...prev, [id]: promptText });
         }
@@ -858,10 +873,8 @@ export default function OverlayHUD() {
           setChatError("Espera a que Codex termine y vuelve a enviar tu pregunta.");
           return;
         }
-        const turnId = crypto.randomUUID();
         turnIdRef.current = turnId;
-        const assistantId = `a-${turnId}`;
-        const user = { id: `u-${turnId}`, role: "user" as const, content: trimmed };
+        const user = { id: userId, role: "user" as const, content: trimmed };
         followChat();
         setMessages([...saved, user, { id: assistantId, role: "assistant", content: "", isStreaming: true }]);
         if (chatMode !== "fast") {
@@ -879,7 +892,11 @@ export default function OverlayHUD() {
                 active_session: ev.session,
                 sessions: prev.sessions.map((session) => session.id === id ? ev.session : session),
               } : prev);
+            } else if (ev.type === "status" && ev.tool === "codex_queue" && !receivedToken) {
+              setQueueLabel(ev.label);
             } else if (ev.type === "token") {
+              if (!receivedToken) setQueueLabel("");
+              receivedToken = true;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, content: m.content + ev.text } : m
@@ -888,8 +905,8 @@ export default function OverlayHUD() {
             } else if (ev.type === "error") {
               setChatError(ev.message);
               restoreDraft();
-              setMessages((prev) => prev.filter((m) => m.id !== assistantId));
             } else if (ev.type === "done") {
+              setQueueLabel("");
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, isStreaming: false } : m
@@ -910,6 +927,7 @@ export default function OverlayHUD() {
           restoreDraft();
         }
       } finally {
+        setQueueLabel("");
         setMessages((prev) => prev.filter((m) => !m.isStreaming));
         setIsStreaming(false);
         turnIdRef.current = null;
@@ -1448,7 +1466,7 @@ export default function OverlayHUD() {
                     ) : (
                       <span className="inline-flex items-center gap-1.5 text-[#a69590]">
                         <Loader2 className="h-3 w-3 animate-spin text-[#dfba78]" />
-                        Thinking...
+                        {m.isStreaming && queueLabel ? queueLabel : "Pensando…"}
                       </span>
                     )
                   ) : (

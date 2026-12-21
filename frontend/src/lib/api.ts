@@ -289,6 +289,7 @@ export interface CodexSession {
   enabled: boolean;
   session_id: string | null;
   thread_id: string | null;
+  draft?: string | null;
   messages: Pick<StoredMessage, "id" | "role" | "content">[];
   busy: boolean;
 }

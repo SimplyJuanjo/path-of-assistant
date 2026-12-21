@@ -224,20 +224,95 @@ async def test_linked_desktop_thread_keeps_its_own_permissions(rpc):
     assert "sandbox" not in resume and "approvalPolicy" not in resume
 
 
-async def test_desktop_writer_keeps_ownership_and_shows_how_to_retry(rpc, monkeypatch):
+@pytest.fixture
+def desktop(rpc, monkeypatch):
     sid = chats.session_store.create_session()["id"]
     chats.session_store.link_codex(sid, TID, 101)
     original = rpc.call
+    rpc.pending = []
+    rpc.queued = asyncio.Event()
 
     async def busy(method, params, **kwargs):
         if method == "thread/resume":
-            raise chats.CodexRPCError("thread already has an active writer")
+            raise chats.CodexRPCError(f"thread {TID} already has an active writer", -32600)
+        if method.startswith("thread/queue/"):
+            rpc.calls.append((method, params))
+            if method == "thread/queue/list":
+                return {"data": rpc.pending}
+            if method == "thread/queue/add":
+                submission = {"id": "our-ticket", **params}
+                rpc.pending.append(submission)
+                rpc.queued.set()
+                return {"queuedSubmission": submission}
+            if method == "thread/queue/delete":
+                return {"deleted": True}
         return await original(method, params, **kwargs)
 
     monkeypatch.setattr(rpc, "call", busy)
-    error, = await _turn(sid)
-    assert error["type"] == "_turn_error" and "Quick AI" in error["message"]
-    assert not rpc.params("turn/start") and not rpc.params("turn/interrupt")
+    monkeypatch.setattr(chats, "_POLL_INTERVAL", 0.01, raising=False)
+    return sid
+
+
+async def test_idle_writer_queues_once_and_reads_only_our_completed_turn(rpc, desktop):
+    task = asyncio.create_task(_turn(desktop))
+    try:
+        await asyncio.wait_for(rpc.queued.wait(), 1)
+        request, = rpc.params("thread/queue/add")
+        assert request["threadId"] == TID
+        assert request["input"] == [{"type": "text", "text": "¿Me sirve?"}, {"type": "localImage", "path": "item.png"}]
+        assert "additionalContext" not in request
+        rpc.pending.clear()
+        user = {"type": "userMessage", "id": "a", "clientId": request["clientUserMessageId"], "content": request["input"]}
+        ours = {"id": "ours", "status": "interrupted", "items": [user]}
+        rpc.turns = [
+            {"id": "other", "status": "completed", "items": [
+                {**user, "clientId": "foreign"}, {"type": "agentMessage", "id": "x", "text": "wrong"}]},
+            ours,
+        ]
+        await asyncio.sleep(.05)
+        assert not task.done()
+        ours.update(status="completed", items=[user, {"type": "agentMessage", "id": "b", "text": "right"}])
+        events = await asyncio.wait_for(task, 2)
+        assert events[0]["tool"] == "codex_queue"
+        assert events[-1]["response"] == "right"
+        assert chats.session_store.codex_link(desktop)["thread_id"] == TID
+        assert not rpc.params("turn/start") and not rpc.params("thread/start")
+        assert not rpc.params("thread/unsubscribe") and not rpc.params("turn/interrupt")
+        assert not rpc.params("thread/queue/delete")
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_cancel_unclaimed_message_removes_only_our_ticket(rpc, desktop):
+    task = asyncio.create_task(_turn(desktop))
+    await asyncio.wait_for(rpc.queued.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert rpc.params("thread/queue/delete") == [{"threadId": TID, "queuedSubmissionId": "our-ticket"}]
+    assert not rpc.params("turn/interrupt")
+
+
+async def test_unrelated_resume_error_never_queues(rpc):
+    sid = chats.session_store.create_session()["id"]
+    chats.session_store.link_codex(sid, TID, 101)
+    rpc.fail = "thread/resume"
+    assert await _turn(sid) == [{"type": "_turn_error", "message": "rpc failure"}]
+    assert not rpc.params("thread/queue/add")
+
+
+async def test_recover_failed_local_question_without_replaying_it(rpc):
+    session = chats.session_store.create_session()
+    sid = session["id"]
+    chats.session_store.link_codex(sid, TID, 101)
+    chats.session_store.append_message(sid, "user", "draft")
+    history = await chats.chat_history(session)
+    assert history["draft"] == "draft" and history["messages"] == []
+    rpc.turns = [{"status": "completed", "items": [
+        {"type": "userMessage", "id": "a", "content": [{"type": "text", "text": "draft"}]}]}]
+    assert not (await chats.chat_history(session)).get("draft")
 
 
 async def test_history_merges_local_prefix_with_only_visible_codex_messages(rpc):

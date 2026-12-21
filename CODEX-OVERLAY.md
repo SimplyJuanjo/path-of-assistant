@@ -8,7 +8,15 @@ Abre el proyecto en Codex y ejecuta `launch_overlay.vbs`. El overlay arranca el 
 2. Usa **Nuevo chat** para separar personajes o ideas de grupo. El primer envío crea un hilo de Codex en la carpeta del proyecto. **Vincular chat** recupera un hilo existente de esa misma carpeta en su propia sesión. **Abrir en Codex** abre el hilo vinculado. Si aún no has enviado nada, abre un borrador independiente.
 3. Prueba «Dame una pista sin spoilers y una prueba de dos minutos». Para estudiar sinergias marca **Theorycraft**. Con los perfiles activos, las consultas normales y rápidas piden esfuerzo bajo y prioridad Fast. Theorycraft pide esfuerzo alto y servicio estándar. La disponibilidad depende de la cuenta y del modelo.
 4. Copia un objeto con **Ctrl+C** en el juego. La comparación usa la sesión seleccionada. Para calcular el efecto sobre tu personaje, importa y guarda la build en Path of Building 2 y sincronízala con esa sesión.
-5. Puedes continuar el hilo en Codex. Espera a que termine la respuesta antes de pasar de una ventana a otra. El overlay consulta los últimos 40 turnos al recuperar el foco y cada seis segundos con el chat visible e inactivo. Si el escritorio conserva una vista antigua, vuelve a abrir el hilo. Los mensajes anteriores a la primera vinculación se conservan en la base de datos local.
+5. Puedes continuar el mismo hilo en Codex. El overlay consulta los últimos 40 turnos al recuperar el foco y cada seis segundos con el chat visible e inactivo. Si el escritorio conserva una vista antigua, vuelve a abrir el hilo. Los mensajes anteriores a la primera vinculación se conservan en la base de datos local.
+
+### Cuando el escritorio mantiene abierto el hilo
+
+Si Codex conserva la escritura aunque haya terminado de responder, Quick AI muestra **En cola en Codex…**. Envía tu pregunta una sola vez al mismo hilo. El escritorio puede tardar unos segundos en recogerla. La respuesta se muestra al terminar. Si ya hay un turno activo, espera a que acabe.
+
+La cola usa los permisos, el modelo y el esfuerzo del hilo de escritorio. En esa ruta se envían el texto y las imágenes de tu pregunta. El contexto adicional de la build no se adjunta a la cola. Codex puede consultar los datos del juego mediante `poe2_overlay_context` si tiene configurado el MCP. Con el control directo del overlay se mantienen los perfiles de juego y el contexto adicional.
+
+Si pulsas **Parar** antes de que el escritorio recoja la pregunta, el overlay intenta retirar solo tu envío pendiente. Una vez recogida, puedes detener la respuesta en Codex. En caso de desconexión, comprueba el historial antes de repetir la pregunta.
 
 Un chat de grupo sirve para razonar sobre varias builds en este equipo. No da acceso a otros jugadores ni se conecta a Discord.
 
