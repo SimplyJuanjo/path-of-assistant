@@ -91,7 +91,7 @@ export default function OverlayPoB2Sync({
   if (!sessionId) return null;
   const stateLabel = error ? "Sin conexión" : states[status?.state ?? ""] ?? "Estado desconocido";
   const age = snapshotAge(status?.snapshot_at ?? null);
-  const source = status?.source === "api" ? "API de GGG" : "PoB2";
+  const source = status?.source === "api" ? "API de GGG" : status?.source === "pob_auto" ? "PoB2 automático" : "PoB2";
   const date = status?.snapshot_at ? new Date(status.snapshot_at * 1000).toLocaleString("es-ES") : "";
   const candidate = status?.candidate;
   const character = status?.enabled ? status : candidate;
@@ -155,8 +155,8 @@ export default function OverlayPoB2Sync({
       )}
       {status && !status.api_configured && status.state !== "ready" && (
         <p className="text-[#baa6a0]">
-          Sin registro propio en GGG, vuelve a importar el personaje en PoB2 para obtener una foto nueva.
-          Una vez vinculado, el asistente detecta la importación sin que guardes el XML.
+          En el fork de PoB2 activa Auto-refresh (2 min) o usa la importación habitual.
+          El asistente detecta las fotos nuevas sin que guardes el XML.
         </p>
       )}
       {status?.api_configured && (

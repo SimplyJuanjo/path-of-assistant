@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import stat
 import time
 from pathlib import Path
 from typing import Callable
 
+from app.config import get_settings
 from app.pob_engine import find_pob2_install, pob_engine
 from app.pob_parser import cache_build_xml, parse_pob_xml
 from app.pob_snapshot import Snapshot, SnapshotError, parse_snapshot, read_snapshot
@@ -34,9 +36,29 @@ MESSAGES = {
 }
 
 
+def _response_mtime(path: Path | None) -> int | None:
+    if path is None:
+        return None
+    try:
+        info = path.lstat()
+    except (OSError, ValueError):
+        return None
+    return info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None
+
+
 def response_path() -> Path | None:
     directory = find_pob2_install()
-    return directory / "poe_api_response.json" if directory else None
+    standard = directory / "poe_api_response.json" if directory else None
+    extra = get_settings().pob2_auto_response_dir.strip()
+    if not extra:
+        return standard
+    snapshot = Path(extra) / "poe_character_snapshot.json"
+    snapshot_mtime = _response_mtime(snapshot)
+    if snapshot_mtime is None:
+        return standard
+    standard_mtime = _response_mtime(standard)
+    # Prefer the usual response on a tie. The selected file still goes through read_snapshot.
+    return snapshot if standard_mtime is None or snapshot_mtime > standard_mtime else standard
 
 
 def _convert(snapshot: Snapshot) -> dict:
@@ -89,6 +111,9 @@ class CharacterSync:
         state = self.states.get(sid, "ready" if link.get("snapshot_at") else "waiting")
         source = link["source"]
         message = MESSAGES[state]
+        if state == "ready" and source == "pob_auto":
+            message = ("Última captura automática de PoB2. Con Auto-refresh activo, PoB2 consulta "
+                       "cada 2 minutos salvo pausas del servidor. Comprueba la antigüedad de la foto.")
         if state == "ready" and source == "api":
             message = ("Última consulta a GGG. Actualización periódica activa."
                        if self.api.authorized and sid == self.api_session
@@ -220,7 +245,9 @@ class CharacterSync:
             return
         # A bad import must not restart the engine every two seconds.
         self._retry_after[sid] = (signature, time.monotonic() + 60)
-        await self._apply(link, snap, "local")
+        # A newer manual import can arrive between two periodic snapshots.
+        source = "pob_auto" if signature[0].name == "poe_character_snapshot.json" else "local"
+        await self._apply(link, snap, source)
         self._retry_after.pop(sid, None)
         self._seen[sid] = signature
 

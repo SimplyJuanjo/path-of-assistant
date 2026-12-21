@@ -130,6 +130,8 @@ class Settings(BaseSettings):
 
     # Optional Path of Building 2 install folder for exact overlay character DPS (auto-detected if blank)
     pob2_install_dir: str = ""
+    # Optional second source of character snapshots, independent of the calculation engine.
+    pob2_auto_response_dir: str = ""
 
     # Live trade price check (opt-in, off by default). It uses the trade site's undocumented
     # api/trade2 endpoints, which Grinding Gear Games has not approved; use at your own risk.

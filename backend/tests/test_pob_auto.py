@@ -12,6 +12,7 @@ import pytest
 import app.main as main
 from app import pob_auto as auto
 from app.agent import _format_compact_build
+from app.config import Settings
 from app.pob_engine import PobEngine
 from app.pob_parser import cache_build_xml
 from app.poe_character_api import CharacterAPIError
@@ -74,6 +75,68 @@ async def _link(sync):
     await sync.link(sid, (await sync.status(sid))["candidate"]["identity"])
     await sync.tick()
     return sid
+
+
+@pytest.fixture
+def local_responses(sync, tmp_path, monkeypatch):
+    standard = sync.path()
+    extra = tmp_path / "second PoB2" / "src"
+    extra.mkdir(parents=True)
+    monkeypatch.setenv("POB2_AUTO_RESPONSE_DIR", str(extra))
+    settings = Settings(_env_file=None)
+    monkeypatch.setattr(auto, "get_settings", lambda: settings)
+    monkeypatch.setattr(auto, "find_pob2_install", lambda: standard.parent)
+    sync.path = auto.response_path
+    return standard, extra / "poe_character_snapshot.json"
+
+
+def test_optional_response_requires_config_and_prefers_standard_on_tie(local_responses, monkeypatch):
+    standard, snapshot = local_responses
+    assert auto.response_path() == standard
+    _write(snapshot, _payload(level=5))
+    os.utime(standard, (100, 100))
+    os.utime(snapshot, (100, 100))
+    assert auto.response_path() == standard
+    os.utime(snapshot, (200, 200))
+    assert auto.response_path() == snapshot
+    with monkeypatch.context() as disabled:
+        disabled.setattr(auto.get_settings(), "pob2_auto_response_dir", "")
+        disabled.chdir(snapshot.parent)
+        assert auto.response_path() == standard
+    standard.unlink()
+    assert auto.response_path() == snapshot
+    monkeypatch.setattr(auto, "find_pob2_install", lambda: None)
+    assert auto.response_path() == snapshot
+
+
+async def test_optional_response_switches_during_poll_and_keeps_identity(sync, local_responses):
+    standard, snapshot = local_responses
+    os.utime(standard, (100, 100))
+    sid = await _link(sync)
+    _write(snapshot, _payload(level=5))
+    os.utime(snapshot, (200, 200))
+    await sync.tick()
+    await sync.tick()
+    assert sync.publish.call_count == 2
+    assert sync.store.pob_link(sid)["snapshot_at"] == 200
+    status = await sync.status(sid)
+    assert status["source"] == "pob_auto" and "Auto-refresh" in status["message"]
+    assert sync.store.pob_link(sid)["build"]["level"] == "5"
+    _write(standard, _payload(level=6))
+    os.utime(standard, (300, 300))
+    await sync.tick()
+    assert sync.publish.call_count == 3
+    assert sync.store.pob_link(sid)["build"]["level"] == "6"
+    assert (await sync.status(sid))["source"] == "local"
+    _write(snapshot, _payload(id="another"))
+    os.utime(snapshot, (400, 400))
+    await sync.tick()
+    assert (await sync.status(sid))["state"] == "other_character"
+    assert sync.store.pob_link(sid)["snapshot_at"] == 300
+    snapshot.unlink()
+    await sync.tick()
+    assert (await sync.status(sid))["state"] == "ready"
+    assert sync.publish.call_count == sync.convert.call_count == 3
 
 
 async def test_same_zone_support_switch_uses_real_pob_and_chat(sync, monkeypatch, tmp_path):

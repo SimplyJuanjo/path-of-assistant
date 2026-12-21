@@ -20,6 +20,16 @@ Este flujo local depende de `poe_api_response.json` de PoB2, comprobado con la v
 
 Las simulaciones del overlay se mantienen por separado. Mientras simulas, el chat puede ver ambas versiones. Al deshacer los cambios locales con el personaje vinculado recuperas su última foto válida. **Desvincular** detiene la actualización y deja la build en el chat. Usa otro chat para otro personaje.
 
+### Actualización cada dos minutos desde PoB2
+
+El [fork de PoB2](https://github.com/SimplyJuanjo/PathOfBuilding-PoE2/blob/dev/docs/character-refresh.md) incluye **Auto-refresh (2 min)**. Usa una carpeta privada fuera de OneDrive para ejecutarlo en modo de desarrollo. Mantén instalado también el PoB2 habitual para los cálculos del asistente.
+
+1. En `backend/.env` indica la ruta absoluta de la carpeta `src` del fork en `POB2_AUTO_RESPONSE_DIR`. Reinicia el overlay.
+2. Abre una build vacía del fork. En **Import/Export Build**, autoriza desde PoB2, selecciona el personaje y pulsa **Auto-refresh (2 min)**. Puedes minimizar esa ventana dejando la build abierta.
+3. En **Build & HUD** vincula el personaje si aún no lo hiciste. La primera consulta es inmediata. Las siguientes usan el intervalo de dos minutos y respetan las pausas de GGG. En **Quick AI** puedes comprobar la edad de la respuesta.
+
+El lector elige el archivo más reciente entre `poe_character_snapshot.json` del fork y la respuesta habitual de PoB2. Mantiene el filtro de personaje y liga. Al cerrar la build o cambiar de personaje se detiene el refresco. La última captura queda disponible. El momento en que el juego publica los cambios puede variar.
+
 ### Descarga periódica opcional para una aplicación registrada
 
 El acceso de PoB2 pertenece a PoB2. Para que este fork solicite datos nuevos por su cuenta hace falta que GGG registre el producto como cliente público con `account:characters` y la URL de retorno `http://127.0.0.1:17865/callback`. Consulta la [política de aplicaciones](https://www.pathofexile.com/developer/docs) y el [flujo de autorización](https://www.pathofexile.com/developer/docs/authorization).

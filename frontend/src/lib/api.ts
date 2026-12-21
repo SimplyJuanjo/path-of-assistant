@@ -449,7 +449,7 @@ export interface PoB2SyncStatus {
   candidate: { name: string; league: string; identity: string } | null;
   api_configured: boolean;
   authorized: boolean;
-  source: "local" | "api";
+  source: "local" | "pob_auto" | "api";
   message: string;
 }
 
