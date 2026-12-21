@@ -312,3 +312,36 @@ async def test_stale_file_and_engine_failure_preserve_last_good_build(sync):
     assert sync.store.get_session(sid, False, True) == good
     sync.store.delete_session(sid)
     assert not sync.store.pob_links()
+
+async def test_auto_link_only_matching_remote_profile(sync, local_responses, monkeypatch):
+    _, snapshot = local_responses
+    remote = {"url": "public", "local_file": "witch.xml", "level": "4", "inventory_remote": True}
+    sid = sync.store.create_session(loaded_build=remote)["id"]
+    profile = {"session": sid, "auto_link_after": 1, "name": "Test", "league": "Fixture", "file": "witch.xml"}
+    monkeypatch.setattr(auto, "_read", lambda _: {"inventory_profile": profile})
+    def convert(snap):
+        new = _fake_build(snap)
+        new["variants"][0]["items"] = [{"name": "Test Bow"}]
+        return new
+    sync.convert = convert
+    gear = [{"name": "Test Bow", "inventoryId": "Weapon"}]
+    for fields in ({"name": "Another"}, {"league": "Other"}, {"level": 3}, {"skills": []}):
+        _write(snapshot, _payload(equipment=gear, **fields))
+        await sync.tick()
+        assert sync.store.pob_link(sid) is None
+    _write(snapshot, _payload(equipment=gear))
+    sync.store.update_session(sid, loaded_build={**remote, "local_changes": ["simulation"]})
+    await sync.tick()
+    assert sync.store.pob_link(sid) is None
+    sync.store.update_session(sid, loaded_build=remote)
+    await sync.tick()
+    assert sync.store.pob_link(sid)["source"] == "pob_auto"
+    _write(snapshot, _payload(equipment=gear, level=5))
+    await sync.tick()
+    saved = sync.store.get_session(sid, False, True)["loaded_build"]
+    assert saved["level"] == "5" and saved["local_file"] == "witch.xml"
+    assert not saved.get("inventory_remote")
+    await sync.unlink(sid)
+    _write(snapshot, _payload(equipment=gear, level=6))
+    await sync.tick()
+    assert not sync.store.pob_link(sid)

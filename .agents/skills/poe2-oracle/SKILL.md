@@ -1,6 +1,6 @@
 ---
 name: poe2-oracle
-description: Deterministic Path of Exile 2 (PoE 2) passive skill tree pathing, poe2wiki.net MediaWiki/Cargo item & skill lookups, PoB2 character import, and Ctrl+C item DPS parsing using the repo's local CLI tools.
+description: Use the local Path of Assistant tools for Path of Exile 2 builds, passive paths, support gem compatibility, PoB2 simulations, the Codex overlay, Ctrl+C inventory marks and trade comparisons.
 ---
 
 # PoE 2 Oracle Skill
@@ -16,7 +16,21 @@ For current build or item questions, call `poe2_overlay_context(session_id)` wit
 
 Recheck the context on each question about equipment, skills, supports or passives. Use `character_sync.snapshot_at` (Unix seconds) and `source` to describe the last verified import. Zone or level events cannot establish whether gear has changed. When `actual_character` is present, it describes the last import and `build` holds a separate local simulation. Source `pob_auto` is a snapshot from PoB2's optional two-minute refresh. A stored snapshot alone cannot confirm the timer is still running. Source `local` is a manual PoB2 import. Both work without saving XML.
 
+Reuse that response for the current question. Check the character and league before combining sources. Prefer the latest matching import to a public profile or a chat title. When asked about an earlier inventory cell, match its timestamp and coordinates in the current overlay log. A different or stale `latest_comparison` cannot identify it. Use the imported character's `selected_ids` for nearby passive paths and its active weapon set for equipment comparisons.
+
+### Windows overlay and inventory decisions
+
+Keep the backpack and each normal 12×12 stash tab separate. Match `Inventory mark` or `Stash N mark` plus coordinates and time in the log. On this calibrated desktop the four numbered tabs follow Currency, Essence, Gem and Runa. Specialty tabs are unsupported. Orange C and `comparison.craft` report a hypothetical single-mod PoB trial from `backend/app/inventory_craft.py`. The current item, the original quote and the trial are distinct. Never promise a roll, a profit or guaranteed coverage of crafting recipes. Ask for a new Ctrl+C after an actual change. The optional Huntress loot filter targets bows, not the minion profile.
+
+See [CODEX-OVERLAY.md](../../../CODEX-OVERLAY.md) for user controls and limits. Launch `launch_overlay.vbs` once when requested. Check the saved loopback port and `GET /api/overlay/state` for the process, active session, build, inventory profile, log level and clipboard preference. X and minus collapse panels. The power button exits.
+
+- Tie the league and the player to the active build. The public profile refresh updates the assistant snapshot and preserves the user's PoB2 XML. Check the level and revision after refreshing. Local equipment edits take precedence. An older PoB2 save can undo newer progress if imported.
+- A backpack mark belongs to the copied cell. With the calibrated backpack visible, two consecutive empty texture readings remove it. A click alone, an obscured slot or closing the panel must preserve it. A direct swap may need another Ctrl+C. Delayed prices and PoB results must only update that same copy. An empty cell cannot prove a sale. See `backend/app/inventory_advice.py` for pricing and build comparisons, `inventory_marks.py` for mark lifetime and `inventory_win32.py` for detection and painting. Use `tests/test_inventory_advice.py` and `tests/test_inventory_marks.py` for regression checks. Simulate with copies and background comparisons without changing the clipboard or equipping test items.
+- For a gear swap, inspect the matching active weapon set or both ring slots. Check post-swap stat requirements, actual capped and uncapped resistances, life, ES, spirit and minion levels. In native engine output, `MinionDPS` represents the selected minion action. Zero player DPS alone cannot rate a summoner. Separate the default action from command skills.
+- For supports, distinguish the uncut gem tier, the support's Roman numeral and the active skill level. Check the installed PoB2 compatibility and family, available sockets, attributes and reservation. Test additions and replacements separately on an in-memory copy of the active XML. Keep build plans and observations distinct.
+
 ### Passive Skill Tree (PoE 2 v1.0 — 5,422 nodes, local `data/tree.json`)
+- To measure a route with PoB2, change only the active spec's nodes on an in-memory copy of the imported XML. Hold level, gear and `resistancePenalty` constant. Reimporting a modified character response can change the penalty with node count. Verify the baseline, node IDs and tree version before reporting a difference.
 - **Search nodes:**
   ```bash
   python scripts/poe2_tool.py tree-search --query "lightning damage" --type notable --class-origin Ranger --limit 12
@@ -84,7 +98,7 @@ Recheck the context on each question about equipment, skills, supports or passiv
   - **A mod is never guessed.** Shorthand is used only when it can mean one stat (`"fire res 30"`, `"movement speed 30%"`, `"life 80"`). Anything that could mean several (`"physical damage"`, `"life"`, `"crit chance"`) is left **out** of the link, named in `unresolved`, and `stat_candidates` lists `{requested, candidates: [{id, text, type}]}`. Run the command again with the exact `text` (or `id`) of the candidate that is meant, or ask the user which one; never hand over a link while `unresolved` is not empty without saying what is missing.
   - `resolved_stats[].same_text_stats`: the trade site lists a few mods under several IDs (`# to Spirit`, `#% increased Spirit`, `#% increased Critical Hit Chance`, `# to all Attributes`); the link then accepts an item with any one of them. Nothing to fix.
   - Numeric filters: `--min-`/`--max-` for `pdps`, `edps`, `dps`, `aps`, `crit`, `armour`, `evasion`, `energy-shield`, `spirit`, `block`, `rune-sockets`; plus `--max-level`, `--min-item-level`, `--max-price` (not negative). `--league` ignores case.
-- **Live price check** (same filters; 1 search + up to 2 fetch requests, cached 5 min). **Opt-in, off by default:** it uses the trade site's undocumented API (`api/trade2`), which is not approved by Grinding Gear Games and is used at the user's own risk. It runs only when `TRADE_PRICE_CHECK_ENABLED=true` is set in `backend/.env` (or in the environment of the process, e.g. the MCP client's `env` block); `trade-link` works either way.
+- **Live price check** uses the undocumented trade API at the user's risk and without GGG approval. Check `price_check_status()` first. The environment overrides the saved app setting, which overrides `backend/.env`. It defaults to off. Respect the user's choice and the shared limit of four new searches per minute with a five-minute cache. The link builder works independently. Use the CLI's typed stat prefixes or pass structured filters to the Python API. Never treat a missing price as zero or a mixed sample as a single currency.
   ```bash
   python scripts/poe2_tool.py trade-price --name "Greentusk"
   python scripts/poe2_tool.py trade-price --category ring --rarity rare --stat "pseudo:+60 total maximum Life" --stat "pseudo:+30% total to Fire Resistance"
@@ -106,4 +120,4 @@ python scripts/update_tree.py 1_0
 - Always query in **English** PoE 2 terminology (even if the user asks in Turkish or another language).
 - Never confuse **PoE 1** mechanics with **PoE 2** mechanics.
 - Trust deterministic numbers from `poe2_tool.py`, `backend/app/item_parser.py`, and `backend/app/pob_parser.py`.
-- Keep official PoE 2 item, skill, ascendancy, and passive node names in English when replying in another language.
+- Use verified client-localized names for the player, with English names when useful for PoB2, trade or identifying a gem.

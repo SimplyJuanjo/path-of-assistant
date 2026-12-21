@@ -1,3 +1,4 @@
+param([ValidateRange(0, 2)][int]$RetriesLeft = 2)
 $ErrorActionPreference = "Stop"
 $BackendDir = Join-Path $PSScriptRoot "backend"
 $PythonwExe = Join-Path $BackendDir ".venv\Scripts\pythonw.exe"
@@ -62,4 +63,22 @@ try {
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
+}
+
+# The hidden launcher watches only the window it started, outside the startup lock.
+# Normal exits (including Quit and Alt+F4) and borrowed servers are left alone.
+if ($overlay -is [System.Diagnostics.Process]) {
+    $overlay.WaitForExit()
+    $code = $overlay.ExitCode
+    $overlay.Dispose()
+    if ($code -eq 0) { return }
+    $entry = "$(Get-Date -Format s) [launcher] Unexpected exit $code, retries left $RetriesLeft"
+    Add-Content -LiteralPath (Join-Path $BackendDir 'data\overlay.log') -Value $entry -Encoding UTF8 -ErrorAction SilentlyContinue
+    if ($RetriesLeft -gt 0) {
+        Start-Sleep -Seconds 3
+        if (!(Get-Process -Name 'PathOfExile*' -ErrorAction SilentlyContinue)) { return }
+        if (Get-Process -Name pythonw,python -ErrorAction SilentlyContinue |
+                Where-Object MainWindowTitle -eq "Path of Assistant Overlay") { return }
+        & $PSCommandPath -RetriesLeft ($RetriesLeft - 1)
+    }
 }

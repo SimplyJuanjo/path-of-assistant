@@ -25,7 +25,7 @@ LOADING_SCREEN_ZONE_RE = re.compile(
 
 LEVEL_UP_RE = re.compile(
     _TIMESTAMP_PREFIX
-    + r":\s*(?P<name>[^\s(]+)\s+\((?P<cls>[^)]+)\)\s+(?:is now level|artık seviye)\s+(?P<level>\d+)\s*$",
+    + r":\s*(?P<name>[^\s(]+)\s+\((?P<cls>[^)]+)\)\s+(?:is now level|artık seviye|es ahora nivel)\s+(?P<level>\d+)\s*$",
     re.IGNORECASE,
 )
 

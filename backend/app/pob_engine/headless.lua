@@ -158,12 +158,16 @@ local STAT_KEYS = {
 	"Life", "EnergyShield", "Mana", "Spirit", "Armour", "Evasion",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"FireResistTotal", "ColdResistTotal", "LightningResistTotal", "ChaosResistTotal",
-	"TotalEHP",
+	"TotalEHP", "MovementSpeedMod", "Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "BlockChance",
 }
 
 local function pickStats(output)
 	local stats = { }
 	if not output then return stats end
+	local minionDPS = type(output.Minion) == "table" and output.Minion.CombinedDPS
+	if type(minionDPS) == "number" and minionDPS > 0 and minionDPS < math.huge then
+		stats.MinionDPS = minionDPS
+	end
 	for _, key in ipairs(STAT_KEYS) do
 		local v = output[key]
 		if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
@@ -400,6 +404,18 @@ local function rollableMods(item)
 		end
 	end
 	return mods
+end
+
+-- A copied candidate is independent of the equipped item's base and affix pool.
+function poa_craft_pool(itemText)
+	local item = new("Item"):Item((itemText:gsub("\r\n", "\n")))
+	if not item.base then return json.encode({ ok = false, error = "Unknown base." }) end
+	local mods = rollableMods(item)
+	for _, mod in ipairs(mods) do
+		if #mod.lines == 1 then mod.sample = itemLib.applyRange(mod.lines[1], 0.5) end
+	end
+	return json.encode({ok = true, base = item.base.name, explicits = explicitLines(item), mods = mods,
+		level = item.itemLevel, corrupted = item.corrupted, mirrored = item.mirrored})
 end
 
 function poa_audit()

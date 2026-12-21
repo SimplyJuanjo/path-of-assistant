@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import get_settings
+from app.app_settings import _read
+from app.tools.trade_price import SETTINGS_FILE
 from app.pob_engine import find_pob2_install, pob_engine
 from app.pob_parser import cache_build_xml, parse_pob_xml
 from app.pob_snapshot import Snapshot, SnapshotError, parse_snapshot, read_snapshot
@@ -91,6 +93,7 @@ class CharacterSync:
         self._retry_after: dict[str, tuple] = {}
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
+        self._profile_signature = None
 
     def _local(self) -> Snapshot:
         path = self.path()
@@ -258,9 +261,51 @@ class CharacterSync:
         self._retry_after.pop(sid, None)
         self._seen[sid] = signature
 
+    async def _link_inventory_import(self, links: list[dict]) -> None:
+        """One-time opt-in migration from a named public profile to the fork's first full snapshot."""
+        folder = get_settings().pob2_auto_response_dir.strip()
+        if not folder:
+            return
+        path = Path(folder) / "poe_character_snapshot.json"
+        stamp = _response_mtime(path)
+        if not stamp or stamp == self._profile_signature:
+            return
+        profile = _read(SETTINGS_FILE).get("inventory_profile") or {}
+        sid = profile.get("session")
+        since = profile.get("auto_link_after")
+        if not sid or not since or any(link["session_id"] == sid for link in links):
+            return
+        session = self.store.get_session(sid, False, True)
+        old = (session or {}).get("loaded_build") or {}
+        if (not old.get("inventory_remote") or old.get("local_changes") or not profile.get("file")
+                or old.get("local_file") != profile["file"]):
+            return
+        try:
+            snap = await asyncio.to_thread(read_snapshot, path)
+        except SnapshotError:
+            return
+        self._profile_signature = stamp
+        if (snap.mtime < since or snap.name != profile.get("name") or snap.league != profile.get("league")
+                or snap.character["level"] < max(int(old.get("level") or 0), int(profile.get("level") or 0))
+                or not snap.character["equipment"] or not snap.character["skills"]):
+            return
+        build = await asyncio.to_thread(self.convert, snap)
+        if not build.get("variants") or not build["variants"][0].get("items"):
+            return
+        async with self.change_lock:
+            result = self.store.save_character_snapshot(sid, snap, "pob_auto", build, self.memory(build),
+                                                        replace_remote=old)
+            if result == "ready":
+                self.states[sid] = result
+                self.publish(sid, build, False)
+
     async def tick(self) -> None:
         async with self._lock:
             links = self.store.pob_links()
+            try:
+                await self._link_inventory_import(links)
+            except Exception:
+                log.warning("Could not link the inventory import, retaining the previous build")
             if self.api_session and not any(link["session_id"] == self.api_session for link in links):
                 await self.api.close()
                 self.api_session = None

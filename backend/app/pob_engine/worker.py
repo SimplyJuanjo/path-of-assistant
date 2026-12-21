@@ -212,6 +212,8 @@ def main() -> int:
                 _reply(json.loads(lua.call("poa_load_build", str(req.get("xml") or ""))))
             elif op == "compare":
                 _reply(json.loads(lua.call("poa_compare", str(req.get("item") or ""))))
+            elif op == "craft_pool":
+                _reply(json.loads(lua.call("poa_craft_pool", str(req.get("item") or ""))))
             elif op == "equip":
                 arg = json.dumps({"item": str(req.get("item") or ""), "slot": str(req.get("slot") or "")})
                 _reply(json.loads(lua.call("poa_equip", arg)))

@@ -399,6 +399,13 @@ class PobEngine:
         payload = {"op": "compare", "item": pob_safe_item_text(item_text)}
         return self._run_item_op(build_xml, payload, COMPARE_TIMEOUT_S, "compare")
 
+    def craft_pool(self, build_xml: str, item_text: str) -> dict[str, Any] | None:
+        """Return PoB's explicit lines and possible affixes for the copied base."""
+        if not build_xml or not item_text or not self.available():
+            return None
+        payload = {"op": "craft_pool", "item": pob_safe_item_text(item_text)}
+        return self._run_item_op(build_xml, payload, COMPARE_TIMEOUT_S, "inspect")
+
     def audit_items(self, build_xml: str) -> dict[str, Any] | None:
         """Stats of ``build_xml`` with each equipped item removed, plus the mods its base can roll."""
         if not build_xml or not self.available():

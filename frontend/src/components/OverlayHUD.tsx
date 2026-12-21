@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Minus,
   PanelRightOpen,
+  Power,
   RefreshCw,
   Send,
   Shield,
@@ -26,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  API_BASE,
   AttachedBuildElement,
   ClientLogState,
   CodexSession,
@@ -73,6 +75,7 @@ interface OverlayChatMsg {
 }
 
 interface PyWebViewBridge {
+  inventory_marks?: (action: "enable" | "disable" | "clear" | "toggle" | "status") => Promise<boolean>;
   set_mode?: (mode: OverlayMode) => Promise<unknown>;
   set_session_id?: (id: string) => Promise<unknown>;
   open_full_workspace?: () => Promise<unknown>;
@@ -164,6 +167,10 @@ export default function OverlayHUD() {
   const [syncRevision, setSyncRevision] = useState(0);
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [customLogPath, setCustomLogPath] = useState<string>("");
+  const [marksEnabled, setMarksEnabled] = useState(true);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileNotice, setProfileNotice] = useState("");
+  const lastRevision = useRef("");
 
   // Quick AI Chat state
   const [messages, setMessages] = useState<OverlayChatMsg[]>([]);
@@ -235,6 +242,11 @@ export default function OverlayHUD() {
         setAttachCompared(true);
       }
       setState(data);
+      const revision = data.inventory?.revision || "";
+      if (lastRevision.current && lastRevision.current !== revision) {
+        getBridge()?.inventory_marks?.("clear").catch(() => {});
+      }
+      lastRevision.current = revision;
       setClientLog(data.client_log);
       setCustomLogPath((prev) => prev || data.client_log.log_path || "");
       setPrefs(data.preferences);
@@ -251,6 +263,31 @@ export default function OverlayHUD() {
       return false;
     }
   }, [followChat]);
+
+  const refreshProfile = useCallback(async (id: string) => {
+    setProfileBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/overlay/refresh-profile?session_id=${encodeURIComponent(id)}`, { method: "POST" });
+      const result = await res.json();
+      if (selectedSessionIdRef.current !== id) return;
+      if (!res.ok) {
+        setProfileNotice(result.detail || "No se pudo actualizar el perfil.");
+        return;
+      }
+      if (result.changed) await loadState(id);
+      setProfileNotice(`${result.changed ? "Equipo actualizado" : "Último perfil disponible"} · nivel ${result.level}`);
+    } catch {
+      if (selectedSessionIdRef.current === id) setProfileNotice("Sin conexión. Se conserva la última copia.");
+    } finally {
+      setProfileBusy(false);
+    }
+  }, [loadState]);
+
+  useEffect(() => {
+    setProfileNotice("");
+    if (!isNative || !selectedSessionId || !state?.inventory?.refresh) return;
+    void refreshProfile(selectedSessionId);
+  }, [isNative, selectedSessionId, state?.inventory?.refresh, refreshProfile]);
 
   // Ctrl+C comes from the native watcher rather than the browser.
   useEffect(() => {
@@ -323,6 +360,7 @@ export default function OverlayHUD() {
   useEffect(() => {
     if (!isNative) return;
     const load = () => {
+      getBridge()?.inventory_marks?.("status").then(setMarksEnabled).catch(() => {});
       getBridge()
         ?.get_hotkey?.()
         .then((res) => res?.hotkey?.label && setDrawerKey(res.hotkey.label))
@@ -1117,10 +1155,10 @@ export default function OverlayHUD() {
                 <button
                   type="button"
                   onClick={() => getBridge()?.close_overlay?.()}
-                  title="Close Overlay completely"
+                  title="Salir del overlay y apagar las marcas"
                   className="rounded p-0.5 text-[#998680] hover:text-rose-300"
                 >
-                  <X className="h-3 w-3" />
+                  <Power className="h-3 w-3" />
                 </button>
               )}
             </>
@@ -1208,8 +1246,8 @@ export default function OverlayHUD() {
             {isNative && (
               <button
                 type="button"
-                onClick={() => getBridge()?.close_overlay?.()}
-                title="Close Overlay completely"
+                onClick={() => setMode("mini")}
+                title="Cerrar comparación y conservar las marcas"
                 className="rounded p-1 text-[#9a8680] hover:bg-rose-500/20 hover:text-rose-300"
               >
                 <X className="h-3.5 w-3.5" />
@@ -1270,8 +1308,8 @@ export default function OverlayHUD() {
           {isNative && (
             <button
               type="button"
-              onClick={() => getBridge()?.close_overlay?.()}
-              title="Close Overlay completely"
+              onClick={() => setMode("mini")}
+              title="Cerrar panel y conservar las marcas"
               className="rounded p-1 text-[#9a8680] hover:bg-rose-500/20 hover:text-rose-300"
             >
               <X className="h-3.5 w-3.5" />
@@ -1288,7 +1326,7 @@ export default function OverlayHUD() {
               DPS {fmtCompact(pobOff.dps)}
             </span>
           ) : (
-            <span className="text-[#8a7671]">No PoB2 build loaded</span>
+            <span className="text-[#bca79b]">{state?.build ? "DPS sin calcular" : "Sin build de PoB2"}</span>
           )}
           {pobDef?.life ? (
             <span className="text-[#ef8a8a]">Life {fmtCompact(pobDef.life)}</span>
@@ -1688,6 +1726,64 @@ export default function OverlayHUD() {
             clientLog={clientLog}
             snapshotLevel={snapshotLevel}
           />
+          {isNative && (
+            <section className="space-y-2.5 rounded-lg border border-[#503428] bg-[#110809] p-3 text-[11px] text-[#d6c9bf]">
+              <label className="flex items-center justify-between font-serif text-xs font-semibold text-[#dfba78]">
+                Marcas de mochila y alijo
+                <input type="checkbox" className="accent-[#dfba78]" checked={marksEnabled}
+                  onChange={(e) => {
+                    getBridge()?.inventory_marks?.(e.target.checked ? "enable" : "disable")
+                      .then(setMarksEnabled).catch(() => flashNotice("No se pudo cambiar la capa."));
+                  }} />
+              </label>
+              {state?.inventory ? (
+                <div className="space-y-1 rounded bg-black/30 px-2 py-1.5">
+                  <p className="text-[#e7c68b]">{state.inventory.name} · PoB {state.build?.level} · {state.inventory.league}</p>
+                  {state.inventory.decisive && (
+                    <p className="text-[#ffce49]">Modo directo · Elige qué hacer incluso sin precio fiable. Tú confirmas en el juego.</p>
+                  )}
+                  {Number(state.build?.level) < state.inventory.level && (
+                    <p className="text-amber-300">* El registro ya indica nivel {state.inventory.level}. Confirma las mejoras antes de cambiar equipo.</p>
+                  )}
+                  {state.inventory.refresh ? (
+                    <button type="button" className="text-[#b9dbfb] underline disabled:opacity-60"
+                      disabled={profileBusy} onClick={() => void refreshProfile(selectedSessionId)}>
+                      {profileBusy ? "Consultando…" : "Actualizar desde poe.ninja"}
+                    </button>
+                  ) : state.character_sync?.source === "pob_auto" && state.character_sync.snapshot_at ? (
+                    <p>Equipo de PoB2 · Última captura {new Date(state.character_sync.snapshot_at * 1000).toLocaleString("es-ES")}</p>
+                  ) : <p>Se usa el equipo de la build local.</p>}
+                  {profileNotice && <p>{profileNotice}</p>}
+                  <p>{state.inventory.trade ? "Ofertas activas · hasta 4 consultas nuevas/min" : "Consulta de ofertas desactivada"}</p>
+                </div>
+              ) : <p>Esta sesión no tiene un perfil de comercio vinculado.</p>}
+              <p>{prefs.auto_compare_clipboard
+                ? "Ctrl+C marca una casilla de tu mochila o del alijo normal (1–4). Pasa el ratón sobre la marca para ver el motivo y el precio."
+                : "Activa Auto-Compare para marcar objetos con Ctrl+C."}</p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  ["…", "Calculando", "#71edff"], ["?", "Revisar", "#ffb5ce"],
+                  ["C", "Craftear", "#ff883d"],
+                  ["G", "Guardar", "#4de596"], ["P", "Comercio", "#ce96ff"],
+                  ...(!state?.inventory?.decisive ? [["M", "Mantén el actual", "#b8c2ff"]] : []),
+                  ["D", "Desencantar", "#ffce49"], ["R", "Reciclar", "#57bcff"], ["V", "Vender al PNJ", "#ff7068"],
+                ].map(([code, label, color]) => (
+                  <span key={code} className="flex items-center gap-1">
+                    <b className="w-4 rounded-sm text-center text-black" style={{ backgroundColor: color }}>{code}</b>
+                    {label}
+                  </span>
+                ))}
+              </div>
+              <p className="text-[#bca79b]">C indica una posible mejora con un modificador aleatorio. Vuelve a copiar tras cada intento. Ctrl+Mayús+M muestra u oculta, +Z borra una marca y +X limpia el panel bajo el cursor.</p>
+              <div className="flex gap-2">
+                <button type="button" className="rounded border border-[#604034] px-2 py-1 hover:text-white"
+                  onClick={() => void getBridge()?.inventory_marks?.("toggle")}>Mostrar u ocultar</button>
+                <button type="button" className="rounded border border-[#604034] px-2 py-1 hover:text-white"
+                  onClick={() => void getBridge()?.inventory_marks?.("clear")}>Borrar todas las marcas</button>
+              </div>
+              <p className="text-[10.5px] text-[#bca79b]">Verde prioriza la mejora. Morado indica posible venta desde 5 ex, 5 caos o 0,1 div. Son precios pedidos. API de comercio no aprobada por GGG. Borra las marcas si mueves objetos.</p>
+            </section>
+          )}
 
           {/* Client.txt Live Tracker */}
           <div className="rounded-lg border border-[#382123] bg-[#110809] p-3">
@@ -1858,7 +1954,7 @@ export default function OverlayHUD() {
                   ) : (
                     <Eye className="h-3 w-3" />
                   )}
-                  Quit Overlay
+                  Salir del overlay
                 </button>
               </div>
             )}
