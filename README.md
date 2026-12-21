@@ -1,3 +1,9 @@
+> **Fork para jugar con Codex y voz local en Windows**
+>
+> [Instalación y uso del overlay](CODEX-OVERLAY.md) · [Proyecto original de ariftahab](https://github.com/ariftahab/path-of-assistant)
+>
+> Clona este fork para usar sus cambios. Los instaladores y las versiones publicadas que se enlazan más abajo pertenecen al proyecto original.
+
 <div align="center">
 
 <img src="assets/poe2-oracle.png" alt="Path of Assistant logo" width="84" />

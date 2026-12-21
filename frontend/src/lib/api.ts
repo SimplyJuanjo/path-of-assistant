@@ -282,8 +282,56 @@ export type StreamEvent =
   | { type: "done"; usage: UsageStats }
   | { type: "error"; message: string };
 
-const API_BASE =
+export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "";
+
+export interface CodexSession {
+  enabled: boolean;
+  session_id: string | null;
+  thread_id: string | null;
+  messages: Pick<StoredMessage, "id" | "role" | "content">[];
+  busy: boolean;
+}
+
+export interface CodexThread {
+  id: string;
+  title: string;
+}
+
+async function codexRequest<T>(path: string, signal?: AbortSignal, body?: object): Promise<T> {
+  const res = await fetch(`${API_BASE}/api/codex/${path}`, {
+    cache: "no-store",
+    signal,
+    ...(body && {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : `Error de Codex (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function getCodexSession(id: string, signal?: AbortSignal): Promise<CodexSession> {
+  const session = await codexRequest<CodexSession>(`sessions/${encodeURIComponent(id || "current")}`, signal);
+  if (id && session.session_id !== id) throw new Error("La sesión de Codex ha cambiado.");
+  return session;
+}
+
+export function getCodexThreads(signal: AbortSignal) {
+  return codexRequest<{ threads: CodexThread[] }>("threads", signal);
+}
+
+export function linkCodexThread(threadId: string) {
+  return codexRequest<{ session_id: string }>("link", undefined, { thread_id: threadId });
+}
+
+export function openCodexSession(sessionId: string) {
+  return codexRequest<{ opened: true; thread_id: string | null }>("open", undefined, { session_id: sessionId });
+}
 
 export async function listSessions(): Promise<SessionSummary[]> {
   const res = await fetch(`${API_BASE}/api/sessions`);

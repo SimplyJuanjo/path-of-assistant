@@ -3,6 +3,12 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --font-cinzel: "Cinzel Variable";
+    --font-sans: "Plus Jakarta Sans Variable";
+    --font-mono: "JetBrains Mono Variable";
+  }
+
   html,
   body {
     height: 100%;

@@ -114,6 +114,14 @@ class SessionStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at)"
             )
+            # One local build per Codex thread. Deleting a build never deletes a Codex chat.
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS codex_links (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                    thread_id TEXT UNIQUE NOT NULL,
+                    local_history_until REAL NOT NULL
+                )"""
+            )
             # The build guide file added to an environment (or to one General session)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS build_guides (owner TEXT PRIMARY KEY, guide_json TEXT NOT NULL)"
@@ -316,6 +324,20 @@ class SessionStore:
                     "INSERT OR REPLACE INTO build_guides (owner, guide_json) VALUES (?, ?)",
                     (owner, json.dumps(guide, ensure_ascii=False)),
                 )
+
+    def codex_link(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM codex_links WHERE session_id = ?", (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def session_for_thread(self, thread_id: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT session_id FROM codex_links WHERE thread_id = ?", (thread_id,)).fetchone()
+        return row[0] if row else None
+
+    def link_codex(self, session_id: str, thread_id: str, local_history_until: float) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT INTO codex_links VALUES (?, ?, ?)", (session_id, thread_id, local_history_until))
 
     def set_agy_state(
         self,

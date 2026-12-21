@@ -324,18 +324,20 @@ def test_clipboard_compare_is_queued_instead_of_posted_on_the_poll_thread(monkey
     import threading
 
     controller._clip_compare_queue = queue.Queue()
+    oa.OverlayBridge(controller).set_session_id("active-session")
     controller._stop_event = threading.Event()
     controller.base_url = "http://127.0.0.1:1"
     controller._mode = "drawer"
     posted: list[str] = []
 
     def fake_post(url, payload, timeout=5.0):
+        assert payload["session_id"] == "active-session"
         posted.append(payload["raw_text"])
         controller._stop_event.set()
         return {"ok": True}
 
     monkeypatch.setattr(oa, "_http_post_json", fake_post)
-    controller._clip_compare_queue.put("old item")
-    controller._clip_compare_queue.put("new item")
+    controller._clip_compare_queue.put(("old item", "previous-session"))
+    controller._clip_compare_queue.put(("new item", "active-session"))
     controller._clipboard_compare_loop()
     assert posted == ["new item"]  # only the latest copy is compared

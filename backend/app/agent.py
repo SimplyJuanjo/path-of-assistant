@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from app.config import get_settings
+from app import codex_chats
 from app.item_compare import apply_english_metrics, character_unavailable
 from app.item_parser import (
     ITEM_CLASS_PREFIXES,
@@ -2832,9 +2833,10 @@ async def _stream_cli_attempt(
     collected_tokens: list[str],
     state: dict[str, Any],
     codex_profile: CodexProfile | None = None,
+    project_events: AsyncGenerator[dict[str, Any], None] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run one CLI turn, forwarding tokens/status and recording ok/error/usage in ``state``."""
-    async for ev in _run_cli_turn(
+    events = project_events or _run_cli_turn(
         provider=provider,
         bin_path=bin_path,
         model=model,
@@ -2843,29 +2845,31 @@ async def _stream_cli_attempt(
         conversation_id=conversation_id,
         image_paths=image_paths or None,
         codex_profile=codex_profile,
-    ):
-        etype = ev.get("type")
-        if etype == "token":
-            collected_tokens.append(ev["text"])
-            state["streamed"] = True
-            yield ev
-        elif etype == "status":
-            yield ev
-        elif etype == "_compacted":
-            state["compacted"] = True
-        elif etype == "_turn_result":
-            state["ok"] = True
-            state["conv_id"] = ev.get("conversation_id") or conversation_id or ""
-            full_resp_text = ev.get("response") or ""
-            state["response"] = full_resp_text
-            state["usage"] = ev.get("usage") or {}
-            if not ev.get("streamed_any_delta") and full_resp_text:
-                collected_tokens.append(full_resp_text)
-                yield {"type": "token", "text": full_resp_text}
-        elif etype == "_turn_error":
-            state["error"] = ev.get("message") or "Assistant CLI error."
-            state["streamed"] = bool(state.get("streamed") or ev.get("streamed_any_delta"))
-            return
+    )
+    async with contextlib.aclosing(events):
+        async for ev in events:
+            etype = ev.get("type")
+            if etype == "token":
+                collected_tokens.append(ev["text"])
+                state["streamed"] = True
+                yield ev
+            elif etype == "status":
+                yield ev
+            elif etype == "_compacted":
+                state["compacted"] = True
+            elif etype == "_turn_result":
+                state["ok"] = True
+                state["conv_id"] = ev.get("conversation_id") or conversation_id or ""
+                full_resp_text = ev.get("response") or ""
+                state["response"] = full_resp_text
+                state["usage"] = ev.get("usage") or {}
+                if not ev.get("streamed_any_delta") and full_resp_text:
+                    collected_tokens.append(full_resp_text)
+                    yield {"type": "token", "text": full_resp_text}
+            elif etype == "_turn_error":
+                state["error"] = ev.get("message") or "Assistant CLI error."
+                state["streamed"] = bool(state.get("streamed") or ev.get("streamed_any_delta"))
+                return
 
 
 async def _run_cli_turn(
@@ -3326,6 +3330,10 @@ async def _answer_chat_turn(
         return
 
     attempts, attempt_notes = _plan_cli_attempts(latest_user_text, mode, sources_mode)
+    project_chat = bool(session_id and active_session and codex_chats.enabled())
+    if project_chat:
+        # A persistent chat must never be replayed via a fallback provider.
+        attempts = [a for a in attempts if a["provider"] == "codex"][:1]
     if not attempts:
         cli_bin = settings.active_cli_bin()
         yield {
@@ -3483,7 +3491,7 @@ async def _answer_chat_turn(
 
         # Persist user message + auto-update session memory
         if session_id and active_session:
-            session_store.append_message(session_id, "user", latest_user_text)
+            saved_user = session_store.append_message(session_id, "user", latest_user_text)
             # Only what the user states as their own is remembered: a pasted item, a passive or a
             # class that is merely asked about is not theirs (an imported build fills memory itself).
             build_ctx = loaded_build or {}
@@ -3571,9 +3579,21 @@ async def _answer_chat_turn(
                     "route_reason": f"{attempt['route_reason']} · fallback",
                 }
 
-            att_conv_id = _decode_provider_conv_id(att_provider, stored_conv_id)
+            project_events = None
+            att_conv_id = "" if project_chat else _decode_provider_conv_id(att_provider, stored_conv_id)
             use_resume = bool(att_conv_id) and att_provider in _RESUMABLE_PROVIDERS
-            if use_resume:
+            if project_chat:
+                prompt = ""
+                blocks = [_format_character_memory(char_mem), _format_compact_build(loaded_build),
+                          *precomputed_blocks]
+                project_events = codex_chats.run_project_turn(
+                    session_id=session_id, text=latest_user_text or "Examina lo que he adjuntado.",
+                    context="\n\n".join(b for b in blocks if b) or "No build loaded.",
+                    previous=_format_recent_history(history), cutoff=saved_user["created_at"],
+                    images=saved_image_paths or [], model=att_model, profile=attempt["codex_profile"],
+                    timeout=cli_timeout,
+                )
+            elif use_resume:
                 prompt = _build_resumed_prompt(
                     latest_user_text,
                     context_changed=(existing_ctx_hash != current_ctx_hash),
@@ -3589,6 +3609,7 @@ async def _answer_chat_turn(
                 att_provider, attempt["bin_path"], att_model, prompt, cli_timeout,
                 att_conv_id if use_resume else None, saved_image_paths, collected_tokens, state,
                 codex_profile=attempt["codex_profile"],
+                project_events=project_events,
             ):
                 yield ev
 
@@ -3634,6 +3655,9 @@ async def _answer_chat_turn(
                 break
 
             error_message = state.get("error") or "Assistant CLI error."
+            if project_chat:
+                yield {"type": "error", "message": error_message}
+                return
             if session_id and active_session:
                 session_store.clear_agy_state(session_id)
             quota = _is_quota_error(error_message)

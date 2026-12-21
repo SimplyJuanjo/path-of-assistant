@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     codex_deep_model: str = ""
     # Opt in because Fast uses more of the user's Codex allowance.
     codex_gameplay_profiles: bool = False
+    codex_project_chats: bool = False
 
     # Claude Code CLI configuration (use at your own risk / API auth recommended per Anthropic ToS)
     claude_bin: str = "claude"

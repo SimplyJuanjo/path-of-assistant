@@ -6,13 +6,13 @@ import {
   Clipboard,
   Eye,
   EyeOff,
+  ExternalLink,
   GripVertical,
   Heart,
   Loader2,
   Lock,
   MapPin,
   MessageSquare,
-  MessageSquarePlus,
   Minus,
   PanelRightOpen,
   RefreshCw,
@@ -27,6 +27,7 @@ import {
 import {
   AttachedBuildElement,
   ClientLogState,
+  CodexSession,
   MobalyticsBuild,
   ModelMode,
   OverlayComparisonResult,
@@ -38,8 +39,11 @@ import {
   comparisonElement,
   createSession,
   equipOverlayItem,
+  getCodexSession,
   getOverlayEventsUrl,
   getOverlayState,
+  linkCodexThread,
+  openCodexSession,
   stopChatTurn,
   streamChat,
   syncLocalPoB2Build,
@@ -51,7 +55,8 @@ import { SUPPORT_URL } from "@/lib/settings";
 import ComparisonCard from "./ComparisonCard";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
-import TheorycraftToggle from "./TheorycraftToggle";
+import OverlayChatControls, { ChatAction } from "./OverlayChatControls";
+import OverlayVoice from "./OverlayVoice";
 
 type OverlayMode = "mini" | "compare" | "drawer";
 type DrawerTab = "compare" | "chat" | "build";
@@ -66,6 +71,8 @@ interface OverlayChatMsg {
 
 interface PyWebViewBridge {
   set_mode?: (mode: OverlayMode) => Promise<unknown>;
+  set_session_id?: (id: string) => Promise<unknown>;
+  open_full_workspace?: () => Promise<unknown>;
   set_opacity?: (opacity: number) => Promise<unknown>;
   set_click_through?: (enabled: boolean) => Promise<unknown>;
   set_auto_compare?: (enabled: boolean) => Promise<unknown>;
@@ -141,6 +148,7 @@ export default function OverlayHUD() {
   const [showLocalChanges, setShowLocalChanges] = useState<boolean>(false);
   const [confirmRefreshPoB, setConfirmRefreshPoB] = useState<boolean>(false);
   const selectedSessionIdRef = useRef<string>("");
+  const stateRequest = useRef(0);
 
   // Sync & settings state
   const [isRefreshingPoB, setIsRefreshingPoB] = useState(false);
@@ -149,13 +157,22 @@ export default function OverlayHUD() {
 
   // Quick AI Chat state
   const [messages, setMessages] = useState<OverlayChatMsg[]>([]);
-  const [chatInput, setChatInput] = useState<string>("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const chatInput = drafts[selectedSessionId] || "";
+  const setChatInput = useCallback((value: string) => {
+    setDrafts((prev) => ({ ...prev, [selectedSessionId]: value }));
+  }, [selectedSessionId]);
   const [theorycraft, setTheorycraft] = useState(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [attachCompared, setAttachCompared] = useState<boolean>(true);
   const [isStartingChat, setIsStartingChat] = useState<boolean>(false);
-  // The last session made by "New chat", so pressing it again before writing does not make another
-  const freshSessionIdRef = useRef<string>("");
+  const [codex, setCodex] = useState<Omit<CodexSession, "messages"> | null>(null);
+  const [historyError, setHistoryError] = useState("");
+  const [chatError, setChatError] = useState("");
+  const actionPending = useRef(false);
+  const chatVisible = mode === "drawer" && drawerTab === "chat";
+  const sessionLocked = !state || isStartingChat || isStreaming || isRefreshingPoB || isEquipping || isUndoingLocal;
+  const chatLocked = sessionLocked || Boolean(codex?.busy);
   const abortRef = useRef<AbortController | null>(null);
   const turnIdRef = useRef<string | null>(null);
   const { attach: chatScrollRef, follow: followChat } = useKeptScroll(messages);
@@ -178,26 +195,58 @@ export default function OverlayHUD() {
   }, []);
 
   const loadState = useCallback(async (sessionId?: string | null) => {
+    const request = ++stateRequest.current;
     try {
       const data = await getOverlayState(sessionId);
-      setState(data);
-      if (data.active_session?.id) {
-        setSelectedSessionId(data.active_session.id);
+      if (request !== stateRequest.current) return false;
+      const id = data.active_session?.id || "";
+      if (sessionId && id !== sessionId) {
+        setChatError("La sesión elegida ya no está disponible.");
+        return false;
       }
+      const changed = selectedSessionIdRef.current !== id;
+      if (changed) {
+        selectedSessionIdRef.current = id;
+        setSelectedSessionId(id);
+        setMessages([]);
+        setCodex(null);
+        setHistoryError("");
+        setChatError("");
+        followChat();
+        setShowLocalChanges(false);
+        setConfirmRefreshPoB(false);
+        setLocalChangesError("");
+        setManualPaste("");
+        setCompareError("");
+        setEquipError("");
+        setAttachCompared(true);
+      }
+      setState(data);
       setClientLog(data.client_log);
       setCustomLogPath((prev) => prev || data.client_log.log_path || "");
       setPrefs(data.preferences);
-      if (data.latest_comparison) {
+      if (data.latest_comparison && (data.latest_comparison.session_id || "") === id) {
         setComparison(data.latest_comparison);
         setComparisonRaw(data.latest_comparison_raw || "");
+      } else if (changed) {
+        setComparison(null);
+        setComparisonRaw("");
       }
+      return true;
     } catch {
-      // Backend might still be warming up
+      if (request === stateRequest.current) setChatError("No se pudo cargar la sesión del asistente.");
+      return false;
     }
-  }, []);
+  }, [followChat]);
 
+  // Ctrl+C comes from the native watcher rather than the browser.
   useEffect(() => {
-    selectedSessionIdRef.current = selectedSessionId;
+    const sync = () => getBridge()?.set_session_id?.(selectedSessionId).catch(() => {
+      setCompareError("No se pudo seleccionar la sesión para comparar objetos.");
+    });
+    sync();
+    window.addEventListener("pywebviewready", sync);
+    return () => window.removeEventListener("pywebviewready", sync);
   }, [selectedSessionId]);
 
   useEffect(() => {
@@ -211,6 +260,47 @@ export default function OverlayHUD() {
     }
     loadState();
   }, [loadState]);
+
+  // The server returns the complete history. Replace streamed rows to avoid duplicates.
+  const initialized = Boolean(state);
+  useEffect(() => {
+    if (!initialized || isStreaming || isStartingChat) return;
+    const controller = new AbortController();
+    let reading = false;
+    const stale = () => controller.signal.aborted || selectedSessionIdRef.current !== selectedSessionId
+      || actionPending.current || abortRef.current !== null;
+    const refresh = async () => {
+      if (reading || stale()) return;
+      reading = true;
+      try {
+        const { messages: saved, ...info } = await getCodexSession(selectedSessionId, controller.signal);
+        if (stale()) return;
+        if (!selectedSessionId && info.session_id) {
+          await loadState(info.session_id);
+          return;
+        }
+        setCodex(info);
+        setHistoryError("");
+        setMessages((prev) => (
+          prev.length === saved.length && prev.every((m, i) =>
+            m.id === saved[i].id && m.role === saved[i].role && m.content === saved[i].content
+          ) ? prev : saved
+        ));
+      } catch (err) {
+        if (!stale()) setHistoryError(err instanceof Error ? err.message : "No se pudo sincronizar el chat.");
+      } finally {
+        reading = false;
+      }
+    };
+    void refresh();
+    const interval = chatVisible ? window.setInterval(refresh, 6000) : undefined;
+    if (chatVisible) window.addEventListener("focus", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [initialized, chatVisible, isStreaming, isStartingChat, selectedSessionId, loadState]);
 
   // The drawer hotkey lives in the native overlay process; ask it once the pywebview bridge is ready.
   useEffect(() => {
@@ -353,10 +443,10 @@ export default function OverlayHUD() {
   // card on "translating" forever. Never opens a card or switches to another item.
   const resyncComparison = useCallback(async () => {
     try {
-      const data = await getOverlayState();
+      const data = await getOverlayState(selectedSessionIdRef.current);
       const latest = data.latest_comparison;
       const raw = data.latest_comparison_raw || "";
-      if (!latest) return;
+      if (!latest || (latest.session_id || "") !== selectedSessionIdRef.current) return;
       setComparisonRaw((prevRaw) => {
         if (prevRaw && prevRaw === raw) setComparison(latest);
         return prevRaw;
@@ -412,16 +502,19 @@ export default function OverlayHUD() {
           setEquipError("");
         } else if (msg.type === "build_updated") {
           // An item was equipped (here or by the chat assistant), undone, or replaced by Refresh PoB2
+          if (actionPending.current || msg.payload?.session_id !== selectedSessionIdRef.current) return;
           loadState(selectedSessionIdRef.current || null);
         } else if (msg.type === "item_compared" && msg.payload?.comparison && msg.payload?.update) {
           // Background result (e.g. PoB2 character DPS of a translated item): refresh the card only
           // while it still shows the same item, without reopening a popup the player closed.
+          if ((msg.payload.comparison.session_id || "") !== selectedSessionIdRef.current) return;
           const raw = msg.payload.raw_text || "";
           setComparisonRaw((prevRaw) => {
             if (prevRaw === raw) setComparison(msg.payload.comparison as OverlayComparisonResult);
             return prevRaw;
           });
         } else if (msg.type === "item_compared" && msg.payload?.comparison) {
+          if ((msg.payload.comparison.session_id || "") !== selectedSessionIdRef.current) return;
           setComparison(msg.payload.comparison as OverlayComparisonResult);
           setComparisonRaw(msg.payload.raw_text || "");
           setCompareSeq((n) => n + 1);
@@ -458,22 +551,25 @@ export default function OverlayHUD() {
     async (raw: string, slotOverride?: string | null) => {
       const cleaned = raw.trim();
       if (!cleaned) return;
+      const sessionId = selectedSessionIdRef.current;
       setIsComparing(true);
       setCompareError("");
       setEquipError("");
       try {
         const res = await compareOverlayItem(cleaned, {
-          // The ref, not the state: after a session switch this still runs with the old closure
-          sessionId: selectedSessionIdRef.current || null,
+          sessionId: sessionId || null,
           slotOverride: slotOverride || null,
           source: "manual",
         });
+        if (sessionId !== selectedSessionIdRef.current || (res.session_id || "") !== sessionId
+          || (res.comparison.session_id || "") !== sessionId) return;
         setComparison(res.comparison);
         setComparisonRaw(cleaned);
         setCompareSeq((n) => n + 1);
         setManualPaste("");
         setAttachCompared(true);
       } catch (err) {
+        if (sessionId !== selectedSessionIdRef.current) return;
         const message = err instanceof Error ? err.message : "Could not parse item.";
         setCompareError(message);
         // The selected session was deleted meanwhile: pick up the session list again
@@ -585,53 +681,47 @@ export default function OverlayHUD() {
     }
   }, [flashNotice, isUndoingLocal, loadState, state?.active_session?.id]);
 
-  const handleSessionChange = useCallback(
-    async (newId: string) => {
-      setSelectedSessionId(newId);
-      await loadState(newId);
-      if (comparisonRaw) {
-        handleManualCompare(comparisonRaw);
-      }
-    },
-    [comparisonRaw, handleManualCompare, loadState]
-  );
-
-  // A new session of the same build: the CLI starts over with a small context and the full build
-  const handleNewChat = useCallback(async () => {
-    if (isStreaming || isStartingChat) return;
-    if (messages.length === 0 && freshSessionIdRef.current && freshSessionIdRef.current === selectedSessionId) {
-      flashNotice("This is already a new chat.");
-      return;
+  const createOverlaySession = useCallback(async (title = "") => {
+    const current = state?.active_session;
+    const created = await createSession(
+      title || "New Build Session", undefined, current?.env_key, current?.env_title
+    );
+    if (!created.id || !(await loadState(created.id))) {
+      throw new Error("No se pudo abrir la nueva sesión.");
     }
+    if (!current) {
+      // The first draft was written before a session existed.
+      setDrafts((prev) => prev[""] ? { ...prev, [created.id]: prev[""], "": "" } : prev);
+    }
+    return created.id;
+  }, [loadState, state?.active_session]);
+
+  const handleChatAction = async (action: ChatAction) => {
+    if (sessionLocked || actionPending.current || abortRef.current) return;
+    actionPending.current = true;
     setIsStartingChat(true);
+    setChatError("");
     try {
-      const current = state?.active_session;
-      const envKey = current?.env_key || "general";
-      const created = await createSession(
-        envKey === "general" ? "New Build Session" : `${current?.env_title} — New Chat`,
-        undefined,
-        envKey,
-        current?.env_title || "General"
-      );
-      freshSessionIdRef.current = created.id;
-      setMessages([]);
-      setChatInput("");
-      await handleSessionChange(created.id);
-      flashNotice("New chat started with the same build.");
+      if (action.type === "select") {
+        await loadState(action.id);
+      } else if (action.type === "create") {
+        await createOverlaySession(action.title);
+      } else if (action.type === "link") {
+        const linked = await linkCodexThread(action.threadId);
+        if (!linked.session_id) throw new Error("Codex no devolvió una sesión.");
+        await loadState(linked.session_id);
+      } else {
+        const id = selectedSessionId || await createOverlaySession();
+        const result = await openCodexSession(id);
+        if (!result.thread_id) flashNotice("Borrador abierto en Codex. Usa Vincular chat para traerlo al overlay.");
+      }
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : "Could not start a new chat.");
+      setChatError(err instanceof Error ? err.message : "No se pudo abrir el chat.");
     } finally {
+      actionPending.current = false;
       setIsStartingChat(false);
     }
-  }, [
-    flashNotice,
-    handleSessionChange,
-    isStartingChat,
-    isStreaming,
-    messages.length,
-    selectedSessionId,
-    state?.active_session,
-  ]);
+  };
 
   const handleOpacityChange = useCallback((nextOpacity: number) => {
     const clamped = Math.max(0.35, Math.min(1, nextOpacity));
@@ -737,54 +827,68 @@ export default function OverlayHUD() {
       chatMode: ModelMode = theorycraft ? "deep" : "auto"
     ) => {
       const trimmed = promptText.trim();
-      if (!trimmed || isStreaming) return;
-
-      const userId = `u-${Date.now()}`;
-      const assistantId = `a-${Date.now() + 1}`;
-      const nextHistory = [
-        ...messages.map((m) => ({ role: m.role, content: m.content })),
-        { role: "user" as const, content: trimmed },
-      ];
+      if (!trimmed || sessionLocked || actionPending.current || abortRef.current
+        || selectedSessionId !== selectedSessionIdRef.current) return;
 
       const attachedElements: AttachedBuildElement[] = [];
-      if (includeComparedItem && comparison) {
+      if (includeComparedItem && comparison && (comparison.session_id || "") === selectedSessionId) {
         attachedElements.push(comparisonElement(comparison));
       }
 
-      followChat();
-      setMessages((prev) => [
-        ...prev,
-        { id: userId, role: "user", content: trimmed },
-        { id: assistantId, role: "assistant", content: "", isStreaming: true },
-      ]);
-      setChatInput("");
+      setChatError("");
       setIsStreaming(true);
-
       const controller = new AbortController();
       abortRef.current = controller;
-      const turnId = crypto.randomUUID();
-      turnIdRef.current = turnId;
-
+      let id = selectedSessionId;
+      const restoreDraft = () => {
+        if (chatMode !== "fast") {
+          setDrafts((prev) => prev[id] ? prev : { ...prev, [id]: promptText });
+        }
+      };
       try {
+        // Even a first one-click item question needs a persistent session. Read the
+        // current thread before sending: it may have changed since the last poll.
+        if (!id) id = await createOverlaySession();
+        const { messages: saved, ...info } = await getCodexSession(id, controller.signal);
+        if (controller.signal.aborted || selectedSessionIdRef.current !== id) return;
+        setCodex(info);
+        setHistoryError("");
+        if (info.busy) {
+          setMessages(saved);
+          setChatError("Espera a que Codex termine y vuelve a enviar tu pregunta.");
+          return;
+        }
+        const turnId = crypto.randomUUID();
+        turnIdRef.current = turnId;
+        const assistantId = `a-${turnId}`;
+        const user = { id: `u-${turnId}`, role: "user" as const, content: trimmed };
+        followChat();
+        setMessages([...saved, user, { id: assistantId, role: "assistant", content: "", isStreaming: true }]);
+        if (chatMode !== "fast") {
+          setDrafts((prev) => prev[id] === promptText ? { ...prev, [id]: "" } : prev);
+        }
         await streamChat(
-          nextHistory,
+          [...saved.slice(-1999), user].map(({ role, content }) => ({ role, content })),
           chatMode,
           "wiki_only",
           (ev) => {
-            if (ev.type === "token") {
+            if (controller.signal.aborted || selectedSessionIdRef.current !== id) return;
+            if (ev.type === "session_updated" && ev.session.id === id) {
+              setState((prev) => prev?.active_session?.id === id ? {
+                ...prev,
+                active_session: ev.session,
+                sessions: prev.sessions.map((session) => session.id === id ? ev.session : session),
+              } : prev);
+            } else if (ev.type === "token") {
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, content: m.content + ev.text } : m
                 )
               );
             } else if (ev.type === "error") {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? { ...m, error: ev.message, isStreaming: false }
-                    : m
-                )
-              );
+              setChatError(ev.message);
+              restoreDraft();
+              setMessages((prev) => prev.filter((m) => m.id !== assistantId));
             } else if (ev.type === "done") {
               setMessages((prev) =>
                 prev.map((m) =>
@@ -794,7 +898,7 @@ export default function OverlayHUD() {
             }
           },
           controller.signal,
-          selectedSessionId || undefined,
+          id,
           attachedElements.length > 0 ? attachedElements : undefined,
           loadedBuildForChat,
           undefined,
@@ -802,30 +906,23 @@ export default function OverlayHUD() {
         );
       } catch (err) {
         if ((err as Error)?.name !== "AbortError") {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId
-                ? {
-                    ...m,
-                    error: err instanceof Error ? err.message : "Chat failed.",
-                    isStreaming: false,
-                  }
-                : m
-            )
-          );
+          setChatError(err instanceof Error ? err.message : "No se pudo enviar la pregunta.");
+          restoreDraft();
         }
       } finally {
+        setMessages((prev) => prev.filter((m) => !m.isStreaming));
         setIsStreaming(false);
+        turnIdRef.current = null;
         abortRef.current = null;
       }
     },
     [
       attachCompared,
       comparison,
+      createOverlaySession,
       followChat,
-      isStreaming,
+      sessionLocked,
       loadedBuildForChat,
-      messages,
       selectedSessionId,
       theorycraft,
     ]
@@ -1033,6 +1130,7 @@ export default function OverlayHUD() {
         onClear={handleClearComparison}
         onEquip={handleEquipped}
         onAskAI={askAIAboutComparedItem}
+        askAIDisabled={sessionLocked}
       />
     );
   };
@@ -1280,31 +1378,37 @@ export default function OverlayHUD() {
       {/* TAB 2: QUICK AI CHAT */}
       {drawerTab === "chat" && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-[#241416] px-3 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-[11px] text-[#9b8984]">
-              {state?.active_session?.env_title || "No build loaded"}
-            </span>
-            <TheorycraftToggle enabled={theorycraft} onChange={setTheorycraft} />
-            <button
-              type="button"
-              disabled={isStreaming || isStartingChat}
-              onClick={handleNewChat}
-              title="Start a new chat with the same build"
-              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78] disabled:opacity-50"
-            >
-              {isStartingChat ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <MessageSquarePlus className="h-3 w-3" />
+          <OverlayChatControls
+            key={selectedSessionId}
+            sessions={state?.sessions || []}
+            sessionId={selectedSessionId}
+            codex={codex}
+            disabled={sessionLocked}
+            theorycraft={theorycraft}
+            onTheorycraftChange={setTheorycraft}
+            onAction={handleChatAction}
+          />
+          {(historyError || chatError) && (
+            <div role="alert" className="flex max-h-20 items-start gap-2 overflow-auto bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-200">
+              <span className="min-w-0 flex-1 break-words">{historyError || chatError}</span>
+              {!state ? (
+                <button type="button" onClick={() => { setChatError(""); void loadState(); }}>Reintentar</button>
+              ) : !historyError && (
+                <button type="button" aria-label="Cerrar aviso" onClick={() => setChatError("")}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
               )}
-              New chat
-            </button>
-          </div>
+            </div>
+          )}
           <div ref={chatScrollRef} className="flex-1 space-y-2.5 overflow-y-auto p-3">
-            {messages.length === 0 ? (
+            {!codex && !historyError && !chatError ? (
+              <p className="text-xs text-[#b9a59e]" role="status">Cargando chat…</p>
+            ) : messages.length === 0 ? (
               <div className="space-y-2.5 pt-2">
                 <p className="text-xs text-[#a69590]">
-                  Ask your local AI CLI strategist without Alt+Tabbing. Uses your active PoB2 build stats &amp; Act resistance penalty automatically.
+                  {state?.build
+                    ? "Pregunta por tu build o adjunta un objeto con Ctrl+C."
+                    : "Pregunta por una idea o usa Refresh PoB2 en Build & HUD para añadir tu build."}
                 </p>
                 <div className="grid gap-1.5">
                   {[
@@ -1315,6 +1419,7 @@ export default function OverlayHUD() {
                     <button
                       key={q}
                       type="button"
+                      disabled={chatLocked}
                       onClick={() => sendOverlayPrompt(q, false, "fast")}
                       className="rounded-md border border-[#331e20] bg-[#130a0b] px-2.5 py-2 text-left text-xs text-[#dfd3c8] transition hover:border-[#dfba78]/60 hover:bg-[#1a0e10]"
                     >
@@ -1371,10 +1476,18 @@ export default function OverlayHUD() {
                 </span>
               </label>
             )}
+            <OverlayVoice
+              key={selectedSessionId}
+              draft={chatInput}
+              setDraft={setChatInput}
+              send={sendOverlayPrompt}
+              busy={chatLocked}
+              latest={messages[messages.length - 1]}
+            />
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                sendOverlayPrompt(chatInput);
+                if (!chatLocked) void sendOverlayPrompt(chatInput);
               }}
               className="flex items-center gap-1.5"
             >
@@ -1382,7 +1495,7 @@ export default function OverlayHUD() {
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Ask about your build, item, or passive..."
+                placeholder="Pregunta por tu build, equipo o pasivas…"
                 className="min-w-0 flex-1 rounded-md border border-[#3a2224] bg-[#080405] px-2.5 py-2 text-xs text-[#efe6da] placeholder:text-[#705e59] focus:border-[#dfba78] focus:outline-none"
               />
               {isStreaming ? (
@@ -1400,7 +1513,7 @@ export default function OverlayHUD() {
               ) : (
                 <button
                   type="submit"
-                  disabled={!chatInput.trim()}
+                  disabled={chatLocked || !chatInput.trim()}
                   className="rounded-md border border-[#c94648] bg-[#9e2a2b] p-2 text-[#fff8f0] hover:bg-[#b83335] disabled:opacity-45"
                   title="Send"
                 >
@@ -1423,7 +1536,7 @@ export default function OverlayHUD() {
               </span>
               <button
                 type="button"
-                disabled={isRefreshingPoB}
+                disabled={sessionLocked}
                 onClick={handleRefreshPoB}
                 className="inline-flex items-center gap-1 rounded border border-[#543427] bg-[#1a0e10] px-2 py-1 text-[11px] font-medium text-[#dfba78] hover:border-[#dfba78] disabled:opacity-50"
               >
@@ -1441,6 +1554,7 @@ export default function OverlayHUD() {
                   <button
                     type="button"
                     onClick={runRefreshPoB}
+                    disabled={sessionLocked}
                     className="rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 font-medium text-amber-100 hover:bg-amber-500/30"
                   >
                     Refresh
@@ -1459,12 +1573,14 @@ export default function OverlayHUD() {
             {state?.sessions && state.sessions.length > 0 ? (
               <select
                 value={selectedSessionId}
-                onChange={(e) => handleSessionChange(e.target.value)}
+                aria-label="Sesión activa"
+                disabled={sessionLocked}
+                onChange={(e) => handleChatAction({ type: "select", id: e.target.value })}
                 className="w-full rounded border border-[#362022] bg-[#090506] px-2 py-1.5 text-xs text-[#efe6da] focus:border-[#dfba78] focus:outline-none"
               >
                 {state.sessions.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.env_title || s.title}
+                    {s.title}{s.has_build && s.title !== s.env_title ? ` · ${s.env_title}` : ""}
                   </option>
                 ))}
               </select>
@@ -1474,6 +1590,17 @@ export default function OverlayHUD() {
               </p>
             )}
 
+            <button
+              type="button"
+              onClick={() => {
+                const bridge = getBridge();
+                if (bridge?.open_full_workspace) void bridge.open_full_workspace();
+                else window.open("/", "_blank", "noopener,noreferrer");
+              }}
+              className="mt-2 inline-flex items-center gap-1 text-[11px] text-[#dfba78] hover:underline"
+            >
+              <ExternalLink className="h-3 w-3" /> Abrir app completa
+            </button>
             {state?.build?.keystones && state.build.keystones.length > 0 && (
               <div className="mt-2.5 flex flex-wrap gap-1">
                 {state.build.keystones.map((k) => (

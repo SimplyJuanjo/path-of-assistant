@@ -22,6 +22,7 @@ Usage (from backend/):
       Text that could mean several trade stats is left out of the link and listed in `stat_candidates`: run it again
       with the exact text of the candidate that is meant.
   python scripts/poe2_tool.py trade-price <same filters as trade-link>   (live price check; refuses near the API rate limit)
+  python scripts/poe2_tool.py overlay-context --session <session id>
   python scripts/poe2_tool.py equip-compared --session <session id> [--slot left|right] [--api http://127.0.0.1:8765]
 
 trade-price is opt-in and off by default: it uses the trade site's undocumented API (api/trade2), which
@@ -50,6 +51,7 @@ from app.pob_details import build_section
 from app.pob_engine import pob_engine
 from app.pob_gems import search_gems
 from app.tools.equip_compared import equip_last_compared
+from app.tools.overlay_context import overlay_context
 from app.tools.trade import EQUIPMENT_FILTERS, STAT_TYPE_ALIASES, STAT_TYPES, build_trade_search_link
 from app.tools.trade_price import price_check
 from app.tools.wiki import (
@@ -177,6 +179,9 @@ def main() -> None:
             help="securable = instant buyout only; available (default) = buyout + in person",
         )
 
+    p_ctx = sub.add_parser("overlay-context", help="Read the linked session's build, game status and comparison")
+    p_ctx.add_argument("--session", required=True, help="Path of Assistant session id linked to this chat")
+
     p_eq = sub.add_parser(
         "equip-compared",
         help="The user equipped the item of the last overlay comparison: update that session's build",
@@ -280,6 +285,8 @@ def main() -> None:
         if stats:
             spec["stats"] = stats
         out = asyncio.run((price_check if args.cmd == "trade-price" else build_trade_search_link)(spec))
+    elif args.cmd == "overlay-context":
+        out = overlay_context(args.session)
     elif args.cmd == "equip-compared":
         out = equip_last_compared(args.session, slot=args.slot, api_base=args.api)
     else:

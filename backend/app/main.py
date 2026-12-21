@@ -20,12 +20,14 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator, ValidationError
 
 from app.agent import stream_poe2_chat
+from app import codex_chats
 from app.app_settings import apply_saved_cli_choices, router as app_settings_router
+from app.local_voice import router as voice_router
 from app.build_guide import MAX_UPLOAD_BYTES, build_level, guide_view, parse_guide, suggest_stage
 from app.cache import cache
 from app.cli_models import list_cli_models
@@ -101,6 +103,7 @@ async def lifespan(_app: FastAPI):
         except asyncio.CancelledError:
             pass
         cancel_update_on_close()
+        await codex_chats.rpc.close()
         pob_engine.shutdown()
         await cache.close()
 
@@ -120,6 +123,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(app_settings_router)
+app.include_router(codex_chats.router)
+app.include_router(voice_router)
+
+
+@app.exception_handler(codex_chats.CodexRPCError)
+async def codex_error(_request: Request, exc: codex_chats.CodexRPCError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)[:500]})
 
 
 class ChatMessage(BaseModel):
@@ -842,6 +852,8 @@ async def _with_skill_details(build: dict | None) -> dict | None:
 
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest, request: Request):
+    if req.session_id and codex_chats.enabled():
+        codex_chats.local_request(request)
     history = [m.model_dump() for m in req.messages]
     # An unknown session would be answered without the reply ever being saved.
     session = (
@@ -962,11 +974,23 @@ def _resolve_active_overlay_session(session_id: str | None = None) -> dict | Non
     return None
 
 
+@app.get("/api/codex/sessions/{session_id}", dependencies=[Depends(codex_chats.local_request)])
+async def codex_session(session_id: str):
+    if session_id == "current":
+        session = _resolve_active_overlay_session()
+    else:
+        session = session_store.get_session(session_id, False, False)
+        if not session:
+            raise HTTPException(404, "Sesión inexistente.")
+    return await codex_chats.chat_history(session)
+
+
 @app.get("/api/overlay/state")
 async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
     """Return a lightweight HUD snapshot (active build stats, equipped gear, Client.txt status, last compare)."""
     client_log_state = overlay_hub.poll_client_log()
     active_session = _resolve_active_overlay_session(session_id)
+    same_session = not session_id or overlay_hub.latest_comparison_meta.get("session_id") == session_id
 
     build_summary = None
     if active_session and active_session.get("loaded_build"):
@@ -1007,9 +1031,9 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
         "build": build_summary,
         "client_log": client_log_state,
         "preferences": dict(overlay_hub.preferences),
-        "latest_comparison": overlay_hub.latest_comparison,
-        "latest_comparison_raw": overlay_hub.latest_comparison_raw,
-        "latest_comparison_at": overlay_hub.latest_comparison_at,
+        "latest_comparison": overlay_hub.latest_comparison if same_session else None,
+        "latest_comparison_raw": overlay_hub.latest_comparison_raw if same_session else "",
+        "latest_comparison_at": overlay_hub.latest_comparison_at if same_session else 0,
         "overlay_running": bool(_find_running_overlay_hwnd()),
         "drawer_key": _overlay_drawer_key_label(),
     }

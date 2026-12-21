@@ -470,8 +470,9 @@ def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
             python_exe = str(candidate)
 
     proc = subprocess.Popen(
-        [python_exe, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        [python_exe, str(BACKEND_DIR / "overlay_server.py"), str(port)],
         cwd=str(BACKEND_DIR),
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=creation_flags,
@@ -485,7 +486,21 @@ def _ensure_backend_running(port: int) -> subprocess.Popen[bytes] | None:
         if proc.poll() is not None:
             raise RuntimeError(f"Backend server exited early with code {proc.returncode}.")
 
+    _stop_owned_backend(proc)
     raise RuntimeError("Timed out waiting for local FastAPI server to start.")
+
+
+def _stop_owned_backend(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None:  # A pre-existing server belongs to another client.
+        return
+    # EOF reaches the actual interpreter even when a Windows venv launcher is
+    # between us and uvicorn. Let FastAPI shut down Codex and PoB2 normally.
+    if proc.stdin:
+        proc.stdin.close()
+    try:
+        proc.wait(timeout=12)
+    except subprocess.TimeoutExpired:
+        logger.warning("The overlay backend is still shutting down.")
 
 
 def _get_screen_work_area() -> tuple[int, int, int, int]:
@@ -621,7 +636,8 @@ class OverlayController:
         self._last_clip_at = 0.0
         # Items waiting for the compare request, sent by their own thread so a slow backend never
         # stalls the clipboard / focus / topmost poll loop.
-        self._clip_compare_queue: queue.Queue[str] = queue.Queue()
+        self._session_id: str | None = None
+        self._clip_compare_queue: queue.Queue[tuple[str, str | None]] = queue.Queue()
         # Geometry changes come from the JS bridge, hotkey and clipboard threads: serialise them.
         self._geom_lock = threading.RLock()
         # One remembered anchor shared by mini, compare and drawer, persisted so a restart reopens in the same spot.
@@ -849,7 +865,7 @@ class OverlayController:
             return {"ok": False, "reason": "Clipboard does not contain a PoE 2 Ctrl+C item."}
         resp = _http_post_json(
             f"{self.base_url}/api/overlay/compare-item",
-            {"raw_text": text, "source": source},
+            {"raw_text": text, "source": source, "session_id": self._session_id},
             timeout=5.0,
         )
         if not resp:
@@ -1021,21 +1037,23 @@ class OverlayController:
         """Send queued Ctrl+C items to the backend, newest only, off the poll thread."""
         while not self._stop_event.is_set():
             try:
-                text = self._clip_compare_queue.get(timeout=0.5)
+                text, session_id = self._clip_compare_queue.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
                 while True:  # several copies while a request was running: only the last one matters
-                    text = self._clip_compare_queue.get_nowait()
+                    text, session_id = self._clip_compare_queue.get_nowait()
             except queue.Empty:
                 pass
             try:
+                if session_id != self._session_id:
+                    continue
                 resp = _http_post_json(
                     f"{self.base_url}/api/overlay/compare-item",
-                    {"raw_text": text, "source": "clipboard"},
+                    {"raw_text": text, "source": "clipboard", "session_id": session_id},
                     timeout=5.0,
                 )
-                if resp and self._mode == "mini":
+                if resp and session_id == self._session_id and self._mode == "mini":
                     self.set_mode("compare", activate=False)
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
@@ -1064,7 +1082,7 @@ class OverlayController:
                             self._last_clip_text = text
                             self._last_clip_at = now
                             logger.info("Detected PoE 2 Ctrl+C item in clipboard (%d chars)", len(text))
-                            self._clip_compare_queue.put(text)
+                            self._clip_compare_queue.put((text, self._session_id))
 
                 # 2. Optional auto-hide when Path of Exile 2 is not focused
                 if self._auto_hide_outside_poe2 and self._visible and self.window is not None:
@@ -1103,6 +1121,9 @@ class OverlayBridge:
 
     def __init__(self, controller: OverlayController) -> None:
         self._c = controller
+
+    def set_session_id(self, id: str) -> None:
+        self._c._session_id = id or None
 
     def set_mode(self, mode: str) -> dict[str, Any]:
         return self._c.set_mode(mode, activate=(mode == "drawer"))
@@ -1163,6 +1184,13 @@ def main() -> None:
 
     port = _resolve_server_port(args.port)
     server_proc = _ensure_backend_running(port)
+    try:
+        _run_window(port, args, webview)
+    finally:
+        _stop_owned_backend(server_proc)
+
+
+def _run_window(port: int, args: argparse.Namespace, webview: Any) -> None:
     controller = OverlayController(port=port)
     bridge = OverlayBridge(controller)
 
@@ -1194,8 +1222,6 @@ def main() -> None:
         webview.start(_on_started, gui=gui_backend, debug=args.debug)
     finally:
         controller.stop()
-        if server_proc is not None and server_proc.poll() is None:
-            server_proc.terminate()
 
 
 if __name__ == "__main__":
