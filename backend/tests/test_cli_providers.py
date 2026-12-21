@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,6 +18,8 @@ from app.agent import (
     _run_qwen_turn,
     _run_goose_turn,
     _run_opencode_turn,
+    run_cli_oneshot,
+    stream_poe2_chat,
 )
 from app.config import Settings
 
@@ -101,6 +104,33 @@ def test_settings_active_cli_resolution():
         s = Settings(_env_file=None, cli_provider=prov)
         assert s.active_cli_bin() == expected_bin
         assert s.active_cli_models()["auto"] == ""
+
+
+def test_codex_desktop_follows_store_updates_without_restarting(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    packages = []
+    registry = SimpleNamespace(
+        HKEY_CURRENT_USER=0,
+        OpenKey=lambda parent, name: nullcontext(name),
+        QueryInfoKey=lambda root: (len(packages), 0, 0),
+        EnumKey=lambda root, i: packages[i],
+        QueryValueEx=lambda name, field: (str(tmp_path / name), 1),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr("app.config.sys", SimpleNamespace(platform="win32"))
+    settings = Settings(_env_file=None, cli_provider="codex", codex_bin="codex-desktop")
+    assert settings.active_cli_bin() == "codex-desktop"
+    for build in (9, 10):
+        name = f"OpenAI.Codex_26.1215.{build}.0_x64__2p2nqsd0c76g0"
+        exe = tmp_path / name / "app" / "resources" / "codex.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        packages.append(name)
+        assert settings.active_cli_bin() == str(exe)
+    settings.codex_bin = "custom-codex"
+    assert settings.active_cli_bin() == "custom-codex"
 
 
 def test_env_file_naming_the_removed_gemini_cli_still_starts_with_agy():
@@ -249,6 +279,50 @@ def test_codex_sandbox_lets_the_poe2_tools_reach_the_network():
     assert exec_args[exec_args.index("-c") + 1] == "sandbox_workspace_write.network_access=true"
     assert args[-1] == "-"
     assert stdin == "which supports fit?"
+    assert not any(a.startswith(("model_reasoning_effort=", "service_tier=")) for a in args)
+
+
+@pytest.mark.parametrize(
+    "mode,sources,effort,tier",
+    [
+        ("fast", "full", "low", "priority"),
+        ("auto", "full", "low", "priority"),
+        ("auto", "wiki_only", "low", "priority"),
+        ("deep", "wiki_only", "high", "default"),
+        ("deep", "full", "high", "default"),
+        ("oneshot", "wiki_only", "low", "priority"),
+    ],
+)
+def test_codex_gameplay_profiles_reach_exec(mode, sources, effort, tier):
+    settings = Settings(
+        _env_file=None, cli_provider="codex", codex_gameplay_profiles=True,
+        codex_fast_model="quick", codex_auto_model="chat", codex_deep_model="theorycraft",
+    )
+    proc = _FakeProcess([
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}}),
+        json.dumps({"type": "turn.completed"}),
+    ])
+
+    async def run():
+        if mode == "oneshot":
+            assert await run_cli_oneshot("Translate") == "OK"
+            return
+        history = [{"role": "user", "content": "Let's play."}]
+        events = [ev async for ev in stream_poe2_chat(history, mode, sources)]
+        assert events[-1]["type"] == "done"
+
+    with (
+        patch("app.agent.get_settings", return_value=settings),
+        patch("app.agent.shutil.which", return_value="codex"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as spawn,
+    ):
+        asyncio.run(run())
+    args = spawn.call_args.args
+    expected_model = {"auto": "chat", "deep": "theorycraft"}.get(mode, "quick")
+    assert args[args.index("-m") + 1] == expected_model
+    overrides = [args[i + 1] for i, arg in enumerate(args) if arg == "-c"]
+    assert f"model_reasoning_effort={effort}" in overrides
+    assert f"service_tier={tier}" in overrides
 
 
 def test_copilot_reads_the_prompt_from_stdin():

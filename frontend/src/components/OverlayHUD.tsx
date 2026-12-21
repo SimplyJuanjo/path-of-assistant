@@ -28,6 +28,7 @@ import {
   AttachedBuildElement,
   ClientLogState,
   MobalyticsBuild,
+  ModelMode,
   OverlayComparisonResult,
   OverlayPreferences,
   OverlayStateResponse,
@@ -50,6 +51,7 @@ import { SUPPORT_URL } from "@/lib/settings";
 import ComparisonCard from "./ComparisonCard";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
+import TheorycraftToggle from "./TheorycraftToggle";
 
 type OverlayMode = "mini" | "compare" | "drawer";
 type DrawerTab = "compare" | "chat" | "build";
@@ -148,6 +150,7 @@ export default function OverlayHUD() {
   // Quick AI Chat state
   const [messages, setMessages] = useState<OverlayChatMsg[]>([]);
   const [chatInput, setChatInput] = useState<string>("");
+  const [theorycraft, setTheorycraft] = useState(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [attachCompared, setAttachCompared] = useState<boolean>(true);
   const [isStartingChat, setIsStartingChat] = useState<boolean>(false);
@@ -728,7 +731,11 @@ export default function OverlayHUD() {
   }, [state?.build]);
 
   const sendOverlayPrompt = useCallback(
-    async (promptText: string, includeComparedItem = attachCompared) => {
+    async (
+      promptText: string,
+      includeComparedItem = attachCompared,
+      chatMode: ModelMode = theorycraft ? "deep" : "auto"
+    ) => {
       const trimmed = promptText.trim();
       if (!trimmed || isStreaming) return;
 
@@ -761,7 +768,7 @@ export default function OverlayHUD() {
       try {
         await streamChat(
           nextHistory,
-          "auto",
+          chatMode,
           "wiki_only",
           (ev) => {
             if (ev.type === "token") {
@@ -820,6 +827,7 @@ export default function OverlayHUD() {
       loadedBuildForChat,
       messages,
       selectedSessionId,
+      theorycraft,
     ]
   );
 
@@ -827,7 +835,7 @@ export default function OverlayHUD() {
     if (!comparison) return;
     setDrawerTab("chat");
     setMode("drawer");
-    sendOverlayPrompt(askAboutComparison(comparison).prompt, true);
+    sendOverlayPrompt(askAboutComparison(comparison).prompt, true, "fast");
   }, [comparison, sendOverlayPrompt, setMode]);
 
   const pobOff = state?.build?.pob_stats?.offence;
@@ -1273,9 +1281,10 @@ export default function OverlayHUD() {
       {drawerTab === "chat" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-[#241416] px-3 py-1.5">
-            <span className="min-w-0 truncate text-[11px] text-[#9b8984]">
+            <span className="min-w-0 flex-1 truncate text-[11px] text-[#9b8984]">
               {state?.active_session?.env_title || "No build loaded"}
             </span>
+            <TheorycraftToggle enabled={theorycraft} onChange={setTheorycraft} />
             <button
               type="button"
               disabled={isStreaming || isStartingChat}
@@ -1306,7 +1315,7 @@ export default function OverlayHUD() {
                     <button
                       key={q}
                       type="button"
-                      onClick={() => sendOverlayPrompt(q, false)}
+                      onClick={() => sendOverlayPrompt(q, false, "fast")}
                       className="rounded-md border border-[#331e20] bg-[#130a0b] px-2.5 py-2 text-left text-xs text-[#dfd3c8] transition hover:border-[#dfba78]/60 hover:bg-[#1a0e10]"
                     >
                       {q}

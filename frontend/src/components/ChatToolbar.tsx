@@ -9,9 +9,12 @@ import {
   Waypoints,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import TheorycraftToggle from "./TheorycraftToggle";
 
 interface ChatToolbarProps {
   hasBuild: boolean;
+  theorycraft: boolean;
+  onTheorycraftChange: (enabled: boolean) => void;
   localChanges: number;
   undoing: boolean;
   onCompareItem: () => void;
@@ -38,6 +41,7 @@ export default function ChatToolbar(props: ChatToolbarProps) {
   );
   return (
     <div className="mb-2 flex flex-wrap gap-1.5" role="toolbar" aria-label={t("toolbar.label")}>
+      <TheorycraftToggle enabled={props.theorycraft} onChange={props.onTheorycraftChange} />
       {tool(
         t("toolbar.compare"),
         props.hasBuild ? t("toolbar.compare_tip_build") : t("toolbar.compare_tip_nobuild"),

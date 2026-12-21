@@ -37,7 +37,6 @@ import {
   ChatComparison,
   ClientLogState,
   MobalyticsBuild,
-  ModelMode,
   ParsedPoEItem,
   SessionSummary,
   SourceCitation,
@@ -360,7 +359,7 @@ export default function ChatInterface() {
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [visibleCount, setVisibleCount] = useState(MESSAGE_WINDOW_SIZE);
   const [input, setInput] = useState("");
-  const mode: ModelMode = "auto";
+  const [theorycraft, setTheorycraft] = useState(false);
   const sourcesMode: SourcesMode = "full";
   const [isStreaming, setIsStreaming] = useState(false);
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -1008,7 +1007,7 @@ export default function ChatInterface() {
     try {
       await streamChat(
         nextHistory.map((m) => ({ role: m.role, content: m.content })),
-        mode,
+        textOverride !== undefined ? "fast" : theorycraft ? "deep" : "auto",
         sourcesMode,
         (event) => {
           if (event.type === "build_updated") {
@@ -2269,6 +2268,8 @@ export default function ChatInterface() {
           <div className={buildStageOpen ? "" : "mx-auto max-w-3xl"}>
             <ChatToolbar
               hasBuild={Boolean(loadedBuild)}
+              theorycraft={theorycraft}
+              onTheorycraftChange={setTheorycraft}
               localChanges={loadedBuild?.local_changes?.length ?? 0}
               undoing={undoingLocal}
               onCompareItem={() => setItemModalOpen(true)}

@@ -64,6 +64,7 @@ const EN = {
 
   // Chat toolbar
   "toolbar.label": "Chat tools",
+  "toolbar.theorycraft_tip": "Explore builds in depth. With Codex gameplay profiles, Theorycraft uses High at standard speed. Chat and quick item actions use Low with Fast.",
   "toolbar.compare": "Compare item",
   "toolbar.compare_tip_build": "Compare an item with your equipped gear in PoB2",
   "toolbar.compare_tip_nobuild": "Show an item's exact stats",
@@ -408,6 +409,7 @@ const TRANSLATIONS: Record<UiLanguage, TranslationTable> = {
     "chat.send": "Enviar",
     "chat.stop": "Detener",
     "toolbar.label": "Herramientas del chat",
+    "toolbar.theorycraft_tip": "Analiza la build a fondo. Con los perfiles de juego de Codex, Theorycraft usa High sin Fast. El chat normal y los botones de consulta rápida usan Low con Fast.",
     "toolbar.compare": "Comparar objeto",
     "toolbar.compare_tip_build": "Comparar un objeto con tu equipo en PoB2",
     "toolbar.compare_tip_nobuild": "Mostrar las estadísticas exactas de un objeto",

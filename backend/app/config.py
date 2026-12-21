@@ -1,4 +1,7 @@
+import re
+import sys
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal, get_args
 
 from pydantic import field_validator
@@ -15,6 +18,32 @@ CliProvider = Literal[
     "amp",
     "goose",
 ]
+
+
+def _codex_desktop_bin() -> str | None:
+    """Resolve the current user's Store installation again after a Codex update."""
+    import winreg
+
+    packages = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    candidates = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, packages) as root:
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                try:
+                    name = winreg.EnumKey(root, index)
+                    match = re.fullmatch(r"OpenAI\.Codex_(\d+\.\d+\.\d+\.\d+)_(?:x64|arm64)__2p2nqsd0c76g0", name)
+                    if not match:
+                        continue
+                    with winreg.OpenKey(root, name) as key:
+                        folder, _ = winreg.QueryValueEx(key, "PackageRootFolder")
+                    exe = Path(folder) / "app" / "resources" / "codex.exe"
+                    if exe.is_file():
+                        candidates.append((tuple(map(int, match[1].split("."))), str(exe)))
+                except OSError:
+                    continue  # An update can remove the package while we enumerate it.
+    except OSError:
+        return None
+    return max(candidates)[1] if candidates else None
 
 
 class Settings(BaseSettings):
@@ -45,6 +74,8 @@ class Settings(BaseSettings):
     codex_fast_model: str = ""
     codex_auto_model: str = ""
     codex_deep_model: str = ""
+    # Opt in because Fast uses more of the user's Codex allowance.
+    codex_gameplay_profiles: bool = False
 
     # Claude Code CLI configuration (use at your own risk / API auth recommended per Anthropic ToS)
     claude_bin: str = "claude"
@@ -131,6 +162,8 @@ class Settings(BaseSettings):
         return self.cli_bin_for(self.cli_provider)
 
     def cli_bin_for(self, provider: str) -> str:
+        if provider == "codex" and self.codex_bin == "codex-desktop" and sys.platform == "win32":
+            return _codex_desktop_bin() or self.codex_bin
         return {
             "agy": self.agy_bin,
             "codex": self.codex_bin,

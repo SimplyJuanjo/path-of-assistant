@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from app.config import get_settings
@@ -176,6 +176,11 @@ def _format_duration(seconds: float) -> str:
     return f"{max(1, seconds // 60)}m"
 
 
+class CodexProfile(NamedTuple):
+    effort: str
+    service_tier: str
+
+
 def _plan_cli_attempts(
     user_message: str, mode: str, sources_mode: str
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -192,7 +197,17 @@ def _plan_cli_attempts(
     notes: list[str] = []
     for provider in [primary] + ([fallback] if fallback else []):
         cli_bin = settings.cli_bin_for(provider)
-        if settings.selected_models.get(provider):
+        codex_profile = None
+        if provider == "codex" and settings.codex_gameplay_profiles:
+            # Only the Theorycraft switch requests High. Sources and item count stay independent.
+            model = settings.selected_models.get(provider) or settings.cli_models_for(provider)[mode]
+            if mode == "deep":
+                codex_profile = CodexProfile("high", "default")
+                route_reason = "Theorycraft · High"
+            else:
+                codex_profile = CodexProfile("low", "priority")
+                route_reason = ("Quick" if mode == "fast" else "Chat") + " · Low · Fast"
+        elif settings.selected_models.get(provider):
             model, route_reason = settings.selected_models[provider], "Manual"
         else:
             model, route_reason = select_model(user_message, mode, sources_mode=sources_mode, provider=provider)
@@ -203,6 +218,7 @@ def _plan_cli_attempts(
                 "bin_path": shutil.which(cli_bin),
                 "model": model,
                 "route_reason": route_reason,
+                "codex_profile": codex_profile,
             }
         )
     if fallback:
@@ -1775,6 +1791,7 @@ async def _run_codex_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
     image_paths: list[str] | None = None,
+    codex_profile: CodexProfile | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute one turn via OpenAI Codex CLI (`codex --search exec --json --sandbox workspace-write -`)."""
     del conversation_id  # Codex exec runs statelessly with recent history in prompt
@@ -1793,6 +1810,10 @@ async def _run_codex_turn(
     ]
     if model:
         cmd.extend(["-m", model])
+    if codex_profile:
+        # Explicit "default" clears an inherited Fast preference for this invocation.
+        cmd.extend(["-c", f"model_reasoning_effort={codex_profile.effort}"])
+        cmd.extend(["-c", f"service_tier={codex_profile.service_tier}"])
     for img_path in image_paths or []:
         cmd.extend(["-i", img_path])
     cmd.append("-")
@@ -2810,6 +2831,7 @@ async def _stream_cli_attempt(
     image_paths: list[str] | None,
     collected_tokens: list[str],
     state: dict[str, Any],
+    codex_profile: CodexProfile | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run one CLI turn, forwarding tokens/status and recording ok/error/usage in ``state``."""
     async for ev in _run_cli_turn(
@@ -2820,6 +2842,7 @@ async def _stream_cli_attempt(
         timeout_seconds=timeout_seconds,
         conversation_id=conversation_id,
         image_paths=image_paths or None,
+        codex_profile=codex_profile,
     ):
         etype = ev.get("type")
         if etype == "token":
@@ -2853,6 +2876,7 @@ async def _run_cli_turn(
     timeout_seconds: int,
     conversation_id: str | None = None,
     image_paths: list[str] | None = None,
+    codex_profile: CodexProfile | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     kwargs: dict[str, Any] = {
         "model": model,
@@ -2865,6 +2889,7 @@ async def _run_cli_turn(
     elif provider == "codex":
         runner = _run_codex_turn
         kwargs["image_paths"] = image_paths
+        kwargs["codex_profile"] = codex_profile
     elif provider == "claude":
         runner = _run_claude_turn
     elif provider == "opencode":
@@ -2905,6 +2930,7 @@ async def run_cli_oneshot(prompt: str, timeout_seconds: int = 90) -> str | None:
                 image_paths=None,
                 collected_tokens=tokens,
                 state=state,
+                codex_profile=att["codex_profile"],
             ):
                 pass
         except Exception as exc:  # a broken CLI must not take the caller down
@@ -3562,6 +3588,7 @@ async def _answer_chat_turn(
             async for ev in _stream_cli_attempt(
                 att_provider, attempt["bin_path"], att_model, prompt, cli_timeout,
                 att_conv_id if use_resume else None, saved_image_paths, collected_tokens, state,
+                codex_profile=attempt["codex_profile"],
             ):
                 yield ev
 
@@ -3583,6 +3610,7 @@ async def _answer_chat_turn(
                 async for ev in _stream_cli_attempt(
                     att_provider, attempt["bin_path"], att_model, _fresh_prompt(att_provider), cli_timeout,
                     None, saved_image_paths, collected_tokens, state,
+                    codex_profile=attempt["codex_profile"],
                 ):
                     yield ev
 
