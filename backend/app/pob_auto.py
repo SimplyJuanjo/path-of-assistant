@@ -75,11 +75,12 @@ def _convert(snapshot: Snapshot) -> dict:
 
 class CharacterSync:
     def __init__(self, store: SessionStore, change_lock: asyncio.Lock, memory: Callable,
-                 publish: Callable, *, path=response_path, convert=_convert, api=None):
+                 publish: Callable, *, path=response_path, convert=_convert, api=None, on_snapshot=None):
         self.store = store
         self.change_lock = change_lock
         self.memory = memory
         self.publish = publish
+        self.on_snapshot = on_snapshot
         self.path = path
         self.convert = convert
         self.api = api or CharacterAPI()
@@ -199,10 +200,16 @@ class CharacterSync:
                 session = self.store.get_session(sid, False, True)
                 simulated = ((session or {}).get("loaded_build") or {}).get("local_changes")
                 self.states[sid] = "simulation" if simulated else "ready"
-                return
-            self.states[sid] = state
-            if state in ("ready", "simulation"):
-                self.publish(sid, build, state == "simulation")
+            else:
+                self.states[sid] = state
+                if state in ("ready", "simulation"):
+                    self.publish(sid, build, state == "simulation")
+        # A fresh download can confirm an earlier equipment change without changing the build.
+        if self.on_snapshot and state in ("ready", "simulation", "unchanged"):
+            try:
+                await self.on_snapshot(sid)
+            except Exception:
+                log.warning("Snapshot listener failed; the imported character is unaffected")
 
     async def _poll_link(self, link: dict) -> None:
         sid = link["session_id"]

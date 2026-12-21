@@ -30,6 +30,20 @@ El [fork de PoB2](https://github.com/SimplyJuanjo/PathOfBuilding-PoE2/blob/dev/d
 
 El lector elige el archivo más reciente entre `poe_character_snapshot.json` del fork y la respuesta habitual de PoB2. Mantiene el filtro de personaje y liga. Al cerrar la build o cambiar de personaje se detiene el refresco. La última captura queda disponible. El momento en que el juego publica los cambios puede variar.
 
+### Filtro de botín para la cazadora de arco y veneno
+
+1. En Windows, elige el chat vinculado y entra en **Botín**. Revisa el nombre, la hora de la captura y los huecos detectados. Pulsa **Instalar y activar cambios**. Solo una sesión puede actualizar la copia local.
+2. En PoE2, selecciona **PoA-Huntress** en **Opciones → Juego → Filtro de objetos**. El asistente escribe únicamente `PoA-Huntress.filter` en la carpeta de filtros de Documentos. Conserva los demás filtros y la configuración del juego.
+3. Al cambiar la copia, verás un punto en **Botín**. Entra en partida y **cierra el chat del juego** para evitar enviar un borrador. Pulsa **Recargar en PoE2** una vez y comprueba la respuesta del juego. El botón envía el comando fijo `/reloaditemfilter` al cliente de Windows, que recarga el filtro seleccionado. Si el cliente ignora el comando, usa el control de recarga de las opciones del juego. La copia en disco puede ser más reciente que la que tienes activa.
+
+El verde marca arcos y carcajes, el azul botas, anillos y amuletos, el violeta gemas de habilidad y soporte, y el dorado moneda y materiales. Se muestran los raros y se conservan alertas prioritarias de NeverSink. El filtro propone candidatos por su base y propiedades visibles. Identifica el objeto y usa **Ctrl+C** para valorar sus modificadores.
+
+El perfil toma el personaje real de PoB2 incluso mientras simulas equipo. Comprueba los dos anillos y busca el arco en todos los sets. Ajusta el énfasis del equipo común cada diez niveles. Un hueco libre o un nuevo tramo de nivel necesita dos capturas distintas. Para dejar de destacar un hueco cubierto o considerar que has abandonado el arco se necesitan tres. Las capturas deben estar separadas al menos un minuto. Tras seis minutos sin datos recientes, se conserva la última versión y se reinicia la confirmación. Cambiar de arma activa no altera el perfil.
+
+**Pausar cambios** deja la copia en disco. **Restaurar y pausar** recupera la versión anterior del mismo personaje cuando existe. Vuelve a recargarla en el juego. Si editas el archivo generado, el asistente detecta la diferencia y detiene las escrituras. Renombra tu versión para conservarla antes de pausar y volver a activar el filtro.
+
+La base incluida es [NeverSink PoE2 Semi-Strict 1.0.1a](https://github.com/NeverSinkDev/NeverSink-Filter-for-PoE2/blob/8188bc662ebd8efbdf4b37acf221a10a6c776f43/NeverSink%27s%20filter%202%20-%202-SEMI-STRICT.filter), con su licencia MIT. La base se actualiza con el fork tras revisar las reglas y sus pruebas. Para regenerar después de actualizar el fork, pausa y reanuda los cambios. La generación es local y no requiere acceso a la cuenta de filtros. Según las [normas de GGG para macros](https://www.pathofexile.com/developer/docs), la actualización en segundo plano nunca debe disparar el comando.
+
 ### Descarga periódica opcional para una aplicación registrada
 
 El acceso de PoB2 pertenece a PoB2. Para que este fork solicite datos nuevos por su cuenta hace falta que GGG registre el producto como cliente público con `account:characters` y la URL de retorno `http://127.0.0.1:17865/callback`. Consulta la [política de aplicaciones](https://www.pathofexile.com/developer/docs) y el [flujo de autorización](https://www.pathofexile.com/developer/docs/authorization).

@@ -27,6 +27,7 @@ backend/data/overlay_positions.json
 backend/data/overlay_settings.json
 backend/data/overlay_prefs.json
 backend/data/pob_builds/
+backend/data/loot_filter/
 
 # OS / IDE
 .DS_Store

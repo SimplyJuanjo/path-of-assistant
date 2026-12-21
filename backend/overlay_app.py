@@ -1,9 +1,8 @@
-"""Path of Assistant — ToS-Safe Windows In-Game Overlay Runner (WebView2).
+"""Path of Assistant — Windows In-Game Overlay Runner (WebView2).
 
-100% Terms-of-Service compliant:
 - Never modifies Path of Exile 2 game files
 - Never reads game process memory or injects DLLs
-- Never automates gameplay or sends game inputs
+- A manual filter reload click sends one fixed /reloaditemfilter command
 - Uses standard Windows Borderless-Windowed always-on-top WebView2, standard
   RegisterHotKey desktop shortcuts, clipboard text parsing on Ctrl+C, and
   read-only tailing of PoE 2's logs/Client.txt.
@@ -39,6 +38,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.item_parser import is_poe_item_text  # noqa: E402
+from overlay_loot import FilterReload, reload_in_game  # noqa: E402
 
 LOG_PATH = BACKEND_DIR / "data" / "overlay.log"
 POSITIONS_PATH = BACKEND_DIR / "data" / "overlay_positions.json"
@@ -328,6 +328,14 @@ if IS_WINDOWS:
     _user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
     _user32.GetWindowThreadProcessId.restype = wt.DWORD
 
+    _user32.SendMessageTimeoutW.argtypes = [
+        wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    _user32.SendMessageTimeoutW.restype = wt.LPARAM
+
+    _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _user32.GetAsyncKeyState.restype = wt.SHORT
+
     _kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
     _kernel32.OpenProcess.restype = wt.HANDLE
 
@@ -537,10 +545,7 @@ def _find_window_hwnd(title: str) -> int:
     return int(_user32.FindWindowW(None, title) or 0)
 
 
-def _get_foreground_title() -> str:
-    if not IS_WINDOWS:
-        return ""
-    hwnd = _user32.GetForegroundWindow()
+def _window_title(hwnd: int) -> str:
     if not hwnd:
         return ""
     length = _user32.GetWindowTextLengthW(hwnd)
@@ -554,14 +559,11 @@ def _get_foreground_title() -> str:
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
-def _foreground_window_info() -> tuple[str, str, int]:
-    """(title, program file name, pid) of the foreground window; empty values when unknown."""
-    if not IS_WINDOWS:
-        return ("", "", 0)
-    hwnd = _user32.GetForegroundWindow()
+def _window_info(hwnd: int) -> tuple[str, str, int]:
+    """(title, program file name, pid) for one HWND; empty values when unknown."""
     if not hwnd:
         return ("", "", 0)
-    title = _get_foreground_title()
+    title = _window_title(hwnd)
     pid = wt.DWORD()
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     exe = ""
@@ -576,6 +578,12 @@ def _foreground_window_info() -> tuple[str, str, int]:
             finally:
                 _kernel32.CloseHandle(handle)
     return (title, exe, int(pid.value))
+
+
+def _foreground_window_info() -> tuple[str, str, int]:
+    if not IS_WINDOWS:
+        return ("", "", 0)
+    return _window_info(_user32.GetForegroundWindow())
 
 
 def _foreground_is_game_or_overlay() -> bool:
@@ -1121,6 +1129,14 @@ class OverlayBridge:
 
     def __init__(self, controller: OverlayController) -> None:
         self._c = controller
+        self._filter_reload = FilterReload()
+
+    def reload_loot_filter(self) -> dict[str, Any]:
+        if not IS_WINDOWS or self._c._stop_event.is_set():
+            return {"ok": False, "message": "Usa el overlay nativo de Windows."}
+        return self._filter_reload.invoke(
+            lambda: reload_in_game(_user32, self._c._ensure_hwnd(), _window_info)
+        )
 
     def set_session_id(self, id: str) -> None:
         self._c._session_id = id or None
@@ -1169,7 +1185,7 @@ class OverlayBridge:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Path of Assistant — ToS-Safe PoE 2 In-Game Overlay")
+    parser = argparse.ArgumentParser(description="Path of Assistant — PoE 2 In-Game Overlay")
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--mode", choices=tuple(MODE_GEOMETRY.keys()), default="mini")
     parser.add_argument("--debug", action="store_true", help="Enable WebView2 developer tools")
@@ -1212,6 +1228,8 @@ def _run_window(port: int, args: argparse.Namespace, webview: Any) -> None:
         background_color="#090607",
     )
     controller.attach_window(window)
+    if IS_WINDOWS:
+        bridge._filter_reload.attach(window, port)
 
     def _on_started() -> None:
         controller._mode = args.mode

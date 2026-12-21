@@ -222,13 +222,14 @@ A frameless, always-on-top HUD over Path of Exile 2 powered by the same local se
 | **4** | Press **`"`** *(left of `1` on TR-Q, `` ` `` on US — rebindable)* | Toggles the drawer cleanly back to the mini HUD. |
 
 <details>
-<summary>Overlay details: headless PoB2 calcs, non-English items, "Equipped" local changes, ToS safety &amp; Linux/macOS</summary>
+<summary>Overlay details: headless PoB2 calcs, non-English items, "Equipped" local changes, loot filters &amp; Linux/macOS</summary>
 
 - **Exact PoB2 character DPS:** Runs your installed PoB2 calc engine silently in the background (no window, no auto-updates, nothing written to your PoB2 folder). When PoB2 cannot calculate a result, the card clearly explains why and labels weapon-only DPS as a fallback. Set a custom path via `POB2_INSTALL_DIR` in `backend/.env`.
 - **Any game language:** Turkish client copies translate instantly offline via the game's own text (`data/item_text_turkish.json`); unknown lines or other languages show weapon DPS right away and update with verified AI-translated PoB2 character DPS a few seconds later (accepted only when every number and weapon base damage matches).
 - **"Equipped" keeps your build current:** Click **Equipped** on a comparison card (or tell chat *"I equipped it"* / *"taktım"*) to update the session build via PoB2 without touching your PoB2 save file. Revert anytime with **Undo all** or **Refresh PoB2**.
 - **Rebindable key &amp; sticky preferences:** Rebind the drawer toggle in **Build &amp; HUD → Overlay Controls** (captured only while PoE 2 or the overlay is focused). Saves position across monitors, opacity, Auto-Compare, Auto-Hide, and click-through lock. Zone &amp; level come from read-only tailing of `logs/Client.txt`.
-- **100% ToS-safe by design:** Never reads game memory, injects DLLs, modifies game files, or sends inputs to the game. Requires Windows 10/11, Edge WebView2 (preinstalled on Windows 11), and PoE 2 in **Windowed Fullscreen** or **Windowed** mode.
+- **Optional loot filter.** Enable **Botín** to create and update `PoA-Huntress.filter` in the PoE 2 folder under Documents. Select **PoA-Huntress** in the game and close the in-game chat. The Windows overlay sends the fixed command `/reloaditemfilter` to PoE 2 only when you click **Recargar en PoE2**.
+- **Windows overlay.** Requires Windows 10/11, Edge WebView2 (preinstalled on Windows 11), and PoE 2 in **Windowed Fullscreen** or **Windowed** mode. The overlay runs separately from the game without reading process memory or injecting DLLs.
 - **macOS / Linux:** The overlay UI works in any browser at `http://127.0.0.1:8765/overlay` (manual paste + Quick AI), without the always-on-top native window, global hotkey, or clipboard watcher.
 
 </details>

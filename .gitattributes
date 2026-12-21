@@ -1,2 +1,4 @@
 # Keep shell scripts with LF line endings on every OS (including Windows builds)
 *.sh text eol=lf
+# Preserve upstream bytes (including spaces in two headings) for the pinned SHA-256.
+backend/app/loot_data/NeverSink.filter -text -whitespace

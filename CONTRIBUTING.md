@@ -4,7 +4,7 @@ Thanks for your interest in contributing to **Path of Assistant**! Bug fixes, Po
 
 ## Project Guidelines
 
-- **100% ToS-Safe:** Never add features that hook into the Path of Exile 2 client, read game process memory, modify game files, or automate in-game actions.
+- Follow [GGG's developer guidelines](https://www.pathofexile.com/developer/docs). Never hook into the client, read game process memory, modify game files or automate gameplay. Keep the optional filter reload bound to one explicit click and one fixed command. Background jobs may update the assistant's own local filter but must never trigger game input.
 - **Zero Paid API Keys:** Keep all features compatible with local AI CLIs and free public data sources (`poe2wiki.net`, local PoB2 XML, Mobalytics public pages).
 - **Keep Secrets Untracked:** Never commit `backend/.env`, `backend/data/sessions.db`, or personal PoB2 builds.
 

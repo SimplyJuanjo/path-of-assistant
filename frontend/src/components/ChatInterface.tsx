@@ -1419,7 +1419,7 @@ export default function ChatInterface() {
                 onClick={handleLaunchOverlay}
                 disabled={overlayLaunching}
                 className="inline-flex items-center gap-1.5 rounded border border-[#6e3a2b] bg-[#1f1011] px-2.5 py-1.5 text-xs font-medium text-[#f6d99a] transition hover:border-[#dfba78] hover:bg-[#291416] disabled:opacity-50"
-                title='Launch ToS-safe In-Game Overlay over PoE 2 (toggle the drawer with " or the key you set in the overlay)'
+                title='Launch the in-game overlay over PoE 2 (toggle the drawer with " or the key you set in the overlay)'
               >
                 {overlayLaunching ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#dfba78]" />
@@ -1927,7 +1927,7 @@ export default function ChatInterface() {
                     onClick={handleLaunchOverlay}
                     disabled={overlayLaunching}
                     className="inline-flex items-center gap-1 rounded border border-[#6e3a2b] bg-[#1f1011] px-2.5 py-1 text-xs font-medium text-[#f6d99a] transition hover:border-[#dfba78] disabled:opacity-50"
-                    title='Launch ToS-safe In-Game Overlay over PoE 2 (toggle the drawer with " or the key you set in the overlay)'
+                    title='Launch the in-game overlay over PoE 2 (toggle the drawer with " or the key you set in the overlay)'
                   >
                     {overlayLaunching ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#dfba78]" />

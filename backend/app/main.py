@@ -28,6 +28,7 @@ from app.agent import stream_poe2_chat
 from app import codex_chats
 from app.app_settings import apply_saved_cli_choices, router as app_settings_router
 from app.local_voice import router as voice_router
+from app.loot_filter import FilterError, LootFilter
 from app.build_guide import MAX_UPLOAD_BYTES, build_level, guide_view, parse_guide, suggest_stage
 from app.cache import cache
 from app.cli_models import list_cli_models
@@ -1493,7 +1494,42 @@ def _character_changed(sid: str, build: dict, simulated: bool) -> None:
     _publish_build_updated(sid, build)
 
 
-character_sync = CharacterSync(session_store, _local_change_lock, _character_memory_from_build, _character_changed)
+loot_filter = LootFilter(session_store)
+
+
+async def _on_snapshot(sid: str) -> None:
+    if await asyncio.to_thread(loot_filter.observe, sid):
+        overlay_hub.publish("loot_filter_updated", {"session_id": sid})
+
+
+character_sync = CharacterSync(session_store, _local_change_lock, _character_memory_from_build,
+                               _character_changed, on_snapshot=_on_snapshot)
+
+
+class LootFilterRequest(BaseModel):
+    action: Literal["enable", "disable", "restore"]
+
+
+async def _loot_filter_status(session_id: str, action: str | None = None):
+    try:
+        result = await asyncio.to_thread(loot_filter.request, session_id, action)
+    except FilterError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, ValueError):
+        raise HTTPException(409, "No se pudo preparar el filtro. Comprueba los archivos y permisos.") from None
+    if action:
+        overlay_hub.publish("loot_filter_updated", {"session_id": session_id})
+    return result
+
+
+@app.get("/api/overlay/loot-filter/{session_id}", dependencies=[Depends(codex_chats.local_request)])
+async def loot_filter_status(session_id: str):
+    return await _loot_filter_status(session_id)
+
+
+@app.post("/api/overlay/loot-filter/{session_id}", dependencies=[Depends(codex_chats.local_request)])
+async def change_loot_filter(session_id: str, req: LootFilterRequest):
+    return await _loot_filter_status(session_id, req.action)
 
 
 class CharacterSyncRequest(BaseModel):

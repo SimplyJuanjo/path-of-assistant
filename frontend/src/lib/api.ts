@@ -788,6 +788,53 @@ export async function getOverlayState(
   return res.json();
 }
 
+export interface LootFilterProfile {
+  level_band: number;
+  missing: ("amulet" | "ring" | "boots" | "bow" | "quiver")[];
+  bow: boolean;
+}
+
+export interface LootFilterState {
+  enabled: boolean;
+  can_enable: boolean;
+  can_restore: boolean;
+  installed: boolean;
+  conflict: boolean;
+  pending: boolean;
+  message: string;
+  name: string | null;
+  level: number | null;
+  snapshot_at: number | null;
+  filename: string;
+  updated_at: number | null;
+  revision: string | null;
+  profile: LootFilterProfile | null;
+  preview: LootFilterProfile | null;
+}
+
+export type LootFilterAction = "enable" | "disable" | "restore";
+
+export async function requestLootFilter(
+  sessionId: string,
+  signal: AbortSignal,
+  action?: LootFilterAction
+): Promise<LootFilterState> {
+  const res = await fetch(`${API_BASE}/api/overlay/loot-filter/${encodeURIComponent(sessionId)}`, {
+    cache: "no-store",
+    signal,
+    ...(action && {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : `Error del filtro de botín (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function compareOverlayItem(
   rawText: string,
   options?: {

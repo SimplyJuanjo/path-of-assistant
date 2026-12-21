@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
+  Gem,
   GripVertical,
   Heart,
   Loader2,
@@ -56,11 +57,12 @@ import ComparisonCard from "./ComparisonCard";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
 import OverlayChatControls, { ChatAction } from "./OverlayChatControls";
+import OverlayLootFilter from "./OverlayLootFilter";
 import OverlayPoB2Sync from "./OverlayPoB2Sync";
 import OverlayVoice from "./OverlayVoice";
 
 type OverlayMode = "mini" | "compare" | "drawer";
-type DrawerTab = "compare" | "chat" | "build";
+type DrawerTab = "compare" | "chat" | "loot" | "build";
 
 interface OverlayChatMsg {
   id: string;
@@ -79,6 +81,7 @@ interface PyWebViewBridge {
   set_auto_compare?: (enabled: boolean) => Promise<unknown>;
   set_auto_hide?: (enabled: boolean) => Promise<unknown>;
   compare_clipboard_now?: () => Promise<{ ok: boolean; reason?: string }>;
+  reload_loot_filter?: () => Promise<{ ok: boolean; message: string }>;
   open_support_url?: () => Promise<unknown>;
   get_hotkey?: () => Promise<HotkeyResult>;
   set_hotkey?: (vk: number, mods: number, label: string) => Promise<HotkeyResult>;
@@ -119,6 +122,11 @@ export default function OverlayHUD() {
   const [isCapturingKey, setIsCapturingKey] = useState(false);
   const [mode, setModeState] = useState<OverlayMode>("mini");
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("compare");
+  const [lootChanged, setLootChanged] = useState(false);
+
+  useEffect(() => {
+    if (mode === "drawer" && drawerTab === "loot" && lootChanged) setLootChanged(false);
+  }, [mode, drawerTab, lootChanged]);
 
   const [state, setState] = useState<OverlayStateResponse | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
@@ -211,6 +219,7 @@ export default function OverlayHUD() {
       if (changed) {
         selectedSessionIdRef.current = id;
         setSelectedSessionId(id);
+        setLootChanged(false);
         setMessages([]);
         setQueueLabel("");
         setCodex(null);
@@ -508,6 +517,8 @@ export default function OverlayHUD() {
           setManualPaste("");
           setCompareError("");
           setEquipError("");
+        } else if (msg.type === "loot_filter_updated") {
+          if (msg.payload?.session_id === selectedSessionIdRef.current) setLootChanged(true);
         } else if (msg.type === "build_updated") {
           if (msg.payload?.session_id !== selectedSessionIdRef.current) return;
           setSyncRevision((n) => n + 1);
@@ -1212,7 +1223,7 @@ export default function OverlayHUD() {
 
         <div className="flex items-center justify-between border-t border-[#241416] bg-[#0e0708] px-3 py-1.5 font-mono text-[10px] text-[#7f6d68]">
           <span>Esc: Mini HUD · {drawerKey}: Drawer · Ctrl+C: Auto-Compare</span>
-          <span>100% ToS-Safe</span>
+          <span>PoE 2</span>
         </div>
       </div>
     );
@@ -1300,11 +1311,12 @@ export default function OverlayHUD() {
       {renderLocalChanges()}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-3 border-b border-[#2a1719] bg-[#110809] text-xs font-medium">
+      <div className="grid shrink-0 grid-cols-4 border-b border-[#2a1719] bg-[#110809] text-[11px] font-medium min-[420px]:text-xs">
         {(
           [
-            { id: "compare", label: "Item Compare", icon: Swords },
+            { id: "compare", label: "Comparar", icon: Swords },
             { id: "chat", label: "Quick AI", icon: MessageSquare },
+            { id: "loot", label: "Botín", icon: Gem },
             { id: "build", label: "Build & HUD", icon: Shield },
           ] as const
         ).map((tab) => {
@@ -1314,15 +1326,22 @@ export default function OverlayHUD() {
             <button
               key={tab.id}
               type="button"
+              aria-label={tab.label}
+              aria-pressed={active}
               onClick={() => setDrawerTab(tab.id)}
-              className={`flex items-center justify-center gap-1.5 border-b-2 py-2 transition ${
+              className={`flex min-w-0 items-center justify-center gap-1.5 border-b-2 py-2 transition ${
                 active
                   ? "border-[#dfba78] bg-[#190e10] text-[#dfba78]"
                   : "border-transparent text-[#9d8a84] hover:text-[#efe6da]"
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
+              <Icon aria-hidden="true" className="hidden h-3.5 w-3.5 shrink-0 min-[420px]:block" />
+              <span className="truncate">{tab.label}</span>
+              {tab.id === "loot" && lootChanged && !active && (
+                <span title="Filtro actualizado en disco" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#f3cf88]">
+                  <span className="sr-only">Filtro actualizado en disco</span>
+                </span>
+              )}
             </button>
           );
         })}
@@ -1559,7 +1578,18 @@ export default function OverlayHUD() {
         </div>
       )}
 
-      {/* TAB 3: BUILD, CLIENT.TXT LOG & OVERLAY HUD SETTINGS */}
+      {drawerTab === "loot" && (
+        <OverlayLootFilter
+          key={selectedSessionId}
+          sessionId={selectedSessionId}
+          sessionTitle={state?.active_session?.title}
+          changed={lootChanged}
+          disabled={sessionLocked}
+          onShowSettings={() => setDrawerTab("build")}
+        />
+      )}
+
+      {/* TAB 4: BUILD, CLIENT.TXT LOG & OVERLAY HUD SETTINGS */}
       {drawerTab === "build" && (
         <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
           {/* Active Build Session + 1-click PoB2 Sync */}
