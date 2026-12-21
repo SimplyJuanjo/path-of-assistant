@@ -32,6 +32,7 @@ class _RPC:
         self.thread = {"id": TID, "cwd": str(chats.ROOT), "source": "vscode", "name": "Solo\n  DIY"}
         self.threads = [self.thread]
         self.turns = []
+        self.config = {}
         self.calls = []
         self.events = asyncio.Queue()
         self.started = asyncio.Event()
@@ -50,6 +51,8 @@ class _RPC:
         self.calls.append((method, params))
         if method == self.fail:
             raise chats.CodexRPCError("rpc failure")
+        if method == "config/read":
+            return {"config": self.config}
         if method == "project/list":
             if not params["cursor"]:
                 return {"data": [], "nextCursor": "next"}
@@ -177,8 +180,7 @@ async def test_start_then_resume_after_reopening_db_without_replaying_old_contex
     assert result["response"] == "answer" and result["usage"]["output_tokens"] == 5
     start, = rpc.params("thread/start")
     assert start["projectId"] == "project" and start["cwd"] == str(chats.ROOT)
-    assert start["sandbox"] == "read-only" and sid in start["developerInstructions"]
-    assert start["config"]["features"]["shell_tool"] is False
+    assert sid in start["developerInstructions"]
     assert rpc.params("thread/name/set") == [{"threadId": TID, "name": "Solo"}]
     monkeypatch.setattr(chats, "session_store", SessionStore(chats.session_store.db_path))
     assert chats.session_store.codex_link(sid) == {"session_id": sid, "thread_id": TID, "local_history_until": 123.0}
@@ -187,6 +189,13 @@ async def test_start_then_resume_after_reopening_db_without_replaying_old_contex
     assert (await _turn(sid, cutoff=456.0))[0]["response"] == "follow-up"
     assert len(rpc.params("thread/start")) == 1
     assert rpc.params("thread/resume")[0]["threadId"] == TID
+    for params in (start, rpc.params("thread/resume")[0]):
+        assert "sandbox" not in params and "approvalPolicy" not in params
+        assert "shell_tool" not in params["config"].get("features", {})
+        instructions = params["developerInstructions"]
+        assert "edit files or install software" in instructions
+        assert "Never modify files" not in instructions and "Do not use a shell" not in instructions
+        assert "Never automate game inputs" in instructions
     first, second = rpc.params("turn/start")
     assert first["input"] == [{"type": "text", "text": "¿Me sirve?"}, {"type": "localImage", "path": "item.png"}]
     assert first["additionalContext"]["poe2"]["value"] == "old chat\n\nbuild"
@@ -194,6 +203,41 @@ async def test_start_then_resume_after_reopening_db_without_replaying_old_contex
     assert second["effort"] == "low" and second["serviceTierForTurn"] == "fast"
     assert not rpc.params("turn/interrupt")
     assert rpc.params("thread/unsubscribe") == [{"threadId": TID}] * 2
+
+
+@pytest.mark.parametrize("sandbox", ["workspace-write", "read-only", "danger-full-access"])
+async def test_overlay_resume_uses_the_local_codex_policy(rpc, sandbox):
+    sid = chats.session_store.create_session()["id"]
+    chats.session_store.link_codex(sid, TID, 101)
+    rpc.config = {"sandbox_mode": sandbox, "approval_policy": "on-request"}
+    assert await chats._attach(sid, "test-model") == (TID, False)
+    resume, = rpc.params("thread/resume")
+    assert resume["sandbox"] == sandbox and resume["approvalPolicy"] == "on-request"
+
+
+async def test_linked_desktop_thread_keeps_its_own_permissions(rpc):
+    sid = chats.session_store.create_session()["id"]
+    chats.session_store.link_codex(sid, TID, 0)
+    rpc.config = {"sandbox_mode": "danger-full-access", "approval_policy": "never"}
+    await chats._attach(sid, "test-model")
+    resume, = rpc.params("thread/resume")
+    assert "sandbox" not in resume and "approvalPolicy" not in resume
+
+
+async def test_desktop_writer_keeps_ownership_and_shows_how_to_retry(rpc, monkeypatch):
+    sid = chats.session_store.create_session()["id"]
+    chats.session_store.link_codex(sid, TID, 101)
+    original = rpc.call
+
+    async def busy(method, params, **kwargs):
+        if method == "thread/resume":
+            raise chats.CodexRPCError("thread already has an active writer")
+        return await original(method, params, **kwargs)
+
+    monkeypatch.setattr(rpc, "call", busy)
+    error, = await _turn(sid)
+    assert error["type"] == "_turn_error" and "Quick AI" in error["message"]
+    assert not rpc.params("turn/start") and not rpc.params("turn/interrupt")
 
 
 async def test_history_merges_local_prefix_with_only_visible_codex_messages(rpc):

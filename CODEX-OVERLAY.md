@@ -12,6 +12,8 @@ Abre el proyecto en Codex y ejecuta `launch_overlay.vbs`. El overlay arranca el 
 
 Un chat de grupo sirve para razonar sobre varias builds en este equipo. No da acceso a otros jugadores ni se conecta a Discord.
 
+Los chats de proyecto usan los permisos de la instancia de Codex que los ejecuta. Si pides editar archivos o instalar programas, Codex puede hacerlo con esos permisos. El overlay inicia su propio proceso de Codex y no aprueba solicitudes de permisos por ti. Si un hilo ya abierto conserva instrucciones de una versión anterior, vuelve a enviar tu petición desde Quick AI después de reiniciar el overlay.
+
 ## Instalar desde este fork
 
 Clona el repositorio y sigue la instalación manual de [SETUP.md](SETUP.md) para el entorno completo, con Python 3.11 o posterior, Node, WebView2 y Codex autenticado. Compila el frontend con `npm ci` y `npm run build` en `frontend`. Abre la raíz del repositorio como proyecto local de Codex. Se necesita una versión con `codex app-server`, los métodos de proyectos y los enlaces `codex://`.

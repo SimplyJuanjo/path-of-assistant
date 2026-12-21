@@ -145,6 +145,13 @@ def test_prompt_uses_each_clis_own_tool_names():
     assert "{" not in agent._build_system_prompt("wiki_only", "goose").split("poe2_tool.py")[0][-5:]
 
 
+def test_codex_setup_tasks_follow_codex_permissions():
+    prompt = agent._build_system_prompt("wiki_only", "codex")
+    assert "edit files or install software" in prompt
+    assert "NEVER modify" not in prompt
+    assert "NEVER modify" in agent._build_system_prompt("wiki_only", "claude")
+
+
 def test_turkish_message_gets_explicit_turkish_reply_instruction():
     for text in ("güç sınavı diye bi şey açıldı o ne", "bu ne ne secicem", "Lightning Arrow mi iyi bi de ne alayim"):
         assert agent._looks_turkish(text), text

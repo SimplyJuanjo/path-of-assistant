@@ -106,7 +106,7 @@ You have FULL multi-turn tool access — NEVER guess or say "I don't have data" 
    - If the user asks in Turkish, translate your search queries into **English** PoE 2 terms!
 
 ## Strict Rules
-- NEVER modify, create, or delete any files. Only read/query data using `poe2_tool.py`, `{search_tool}`, and `{fetch_tool}`.
+- {file_actions}
 - Never confuse PoE 1 with PoE 2 mechanics.
 - When a `LOADED BUILD CONTEXT` is present it already holds the character's complete allocated passive tree (every node, small ones counted and summed), the runes in each item and each gem's level. Use them and never say you cannot see the allocated passives, runes or skills; only for a node's neighbours, pathing or point costs use the `tree-*` tools, always with `--allocated` set to its `Allocated node ids` so the cost counts from what the character already has, and list the nodes of the returned `path` in order when the user asks what to take next.
 - Trust deterministic DPS numbers and passive path point totals from `poe2_tool.py` / the Item Parser — never redo weapon DPS math mentally.
@@ -1373,7 +1373,14 @@ def _build_system_prompt(sources_mode: str, provider: str = "agy") -> str:
     )
     return BASE_SYSTEM_PROMPT.format(
         python_exe=_python_for_shell(),
-        no_working_notes=_NO_WORKING_NOTES,
+        file_actions=(
+            codex_chats.CODEX_ACTIONS if provider == "codex" else
+            "NEVER modify, create, or delete any files. Only read/query data using the tools above."
+        ),
+        no_working_notes=(
+            "Keep gameplay answers brief. For setup tasks report what changed and any blockers."
+            if provider == "codex" else _NO_WORKING_NOTES
+        ),
         mobalytics_hint=mobalytics_hint,
         **_CLI_TOOL_NAMES.get(provider, _GENERIC_TOOL_NAMES),
     ).strip()
