@@ -226,9 +226,9 @@ def test_direct_partial_translation_and_unidentified():
     raw = ("Clase de objeto: Dagas\nRareza: Mágico\nDaga de quite\n--------\n"
            "Calidad: +8% (augmented)\n--------\nNivel de objeto: 54\n--------\nTexto desconocido")
     result = ia.assess(raw, None, BUILD, None, DIRECT)
-    assert result["code"] == "R" and not result["market"]
-    assert ia.assess(raw.replace("+8%", "+0%"), None, BUILD, None, DIRECT)["code"] == "V"
-    assert ia.assess(raw.replace("Mágico", "Único"), None, BUILD, None, DIRECT)["code"] == "P"
+    assert result["code"] == "?" and not result["market"]
+    assert ia.assess(raw.replace("+8%", "+0%"), None, BUILD, None, DIRECT)["code"] == "?"
+    assert ia.assess(raw.replace("Mágico", "Único"), None, BUILD, None, DIRECT)["code"] == "?"
     assert ia.assess(raw + "\n--------\nSin identificar", None, BUILD, None, DIRECT)["code"] == "?"
     assert ia.assess(raw, None, BUILD, None, PROFILE)["code"] == "?"
     assert ia.assess("unknown", None, BUILD, None, DIRECT)["code"] == "?"
@@ -257,6 +257,7 @@ def test_direct_charms_and_flasks(monkeypatch):
 def test_rapid_copies_publish_one_card_but_price_each_cell(monkeypatch):
     import overlay_app as oa
     c = oa.OverlayController(1)
+    c._marks_enabled = True
     c._mode = "drawer"
     c._session_id = "sid"
     marks, grid = Marks(), oa.Grid(0, 0, 842, 351)

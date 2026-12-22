@@ -231,7 +231,7 @@ export default function ComparisonCard({
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-[#c9a86a]">
-                Character {character.dps_label} · PoB2
+                {character.dps_label !== "Minion DPS" && "Character "}{character.dps_label} · PoB2
               </div>
               <div className="font-mono text-xl font-bold text-[#f3cf88]">
                 {Math.round(character.dps_after).toLocaleString()}

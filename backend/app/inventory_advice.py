@@ -1,6 +1,8 @@
 """Compare every eligible PoB slot. Prices can protect a drop, never justify discarding one."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import time
 from dataclasses import asdict
@@ -11,6 +13,7 @@ from urllib.parse import quote as url_quote
 import httpx
 
 from app.app_settings import _read
+from app.inventory_build import build_traits, damage_key
 from app.inventory_marks import Advice, GEAR, recommend
 from app.item_compare import _paperdoll_slot_in_use, items_in_use
 from app.item_parser import parse_single_item
@@ -21,26 +24,56 @@ from app.tools import trade_price
 
 
 def profile_for(build, log, *, session_id=None, get_link=None):
-    """Bind the opt-in profile to a local save or a verified character link."""
-    profile = _read(trade_price.SETTINGS_FILE).get("inventory_profile") or {}
-    if not build or not isinstance(profile, dict) or not profile.get("name") or not profile.get("league"):
+    """Derive a conservative profile from the verified PoB link. Never borrow another profile."""
+    if not build:
         return {}
-    if log.get("character_name") and log["character_name"] != profile.get("name"):
-        return {}
-    if str(build.get("url") or "").startswith("pob2://linked/"):
-        if not session_id or profile.get("session") != session_id or not get_link:
+    saved = _read(trade_price.SETTINGS_FILE).get("inventory_profile") or {}
+    if not isinstance(saved, dict):
+        saved = {}
+    linked = str(build.get("url") or "").startswith("pob2://linked/")
+    link = None
+    if linked:
+        link = get_link(session_id) if session_id and get_link else None
+        if (not link or link.get("session_id", session_id) != session_id
+                or build["url"] != "pob2://linked/" + str(link.get("identity") or "")
+                or not link.get("name") or not link.get("league")):
             return {}
-        link = get_link(session_id)
-        if (not link or build["url"] != "pob2://linked/" + str(link.get("identity") or "")
-                or any(link.get(key) != profile[key] for key in ("name", "league"))):
+        # Preserve the opt-in of an exact legacy match only. An old/other JSON profile
+        # can never enable direct advice or trading for a different linked character.
+        matches = (saved.get("session") == session_id
+                   and all(saved.get(k) == link[k] for k in ("name", "league")))
+        if not matches and not link.get("snapshot_at"):
             return {}
-    elif not profile.get("file") or profile["file"] != build.get("local_file"):
+        profile = dict(saved) if matches else {}
+        profile.update(session=session_id, name=link["name"], league=link["league"])
+        if link.get("inventory_focus") is not None:
+            profile["focus"] = link["inventory_focus"]
+        if link.get("inventory_decisive") is not None:
+            profile["decisive"] = bool(link["inventory_decisive"])
+    else:
+        if (not saved.get("file") or saved["file"] != build.get("local_file")
+                or not saved.get("name") or not saved.get("league")):
+            return {}
+        profile = dict(saved)
+    if log.get("character_name") and log["character_name"] != profile["name"]:
         return {}
     try:
-        level = max(int(profile.get("level") or 0), int(log.get("character_level") or 0))
+        level = int(build.get("level") or 0)
+        observed = max(level, int(profile.get("level") or 0), int(log.get("character_level") or 0))
     except (ValueError, TypeError):
         return {}
-    return {**profile, "level": level}
+    stale = observed > level
+    if link and link.get("snapshot_at"):
+        stale |= not -10 <= time.time() - link["snapshot_at"] <= 360
+    focus = profile.get("focus", "auto")
+    profile.update(level=observed, stale=stale, customizable=linked,
+                   focus=focus if focus in ("player", "minion") else "auto",
+                   decisive=profile.get("decisive") is True)
+    profile["traits"] = sorted(build_traits(build, profile))
+    key = [session_id, build.get("url"), build.get("pob_xml_path"), (link or {}).get("fingerprint"),
+           profile["focus"], profile["decisive"], profile["traits"], observed, stale]
+    profile["revision"] = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:20]
+    return profile
 
 
 def can_refresh(profile, build, session_id):
@@ -102,6 +135,8 @@ def quick_advice(raw, build, profile):
         "Uncut Skill Gems", "Uncut Spirit Gems", "Uncut Support Gems",
     ):
         return {"code": "G", "reason": "Guardar recurso o gema", "market": False}
+    if profile.get("stale") and kind in ("Life Flasks", "Mana Flasks", "Charms"):
+        return {"code": "?", "reason": "Actualiza el personaje en PoB2", "market": False}
     direct = profile.get("decisive") is True
     if (direct and kind in ("Life Flasks", "Mana Flasks", "Charms") and rarity in ("Normal", "Magic")
             and re.search(r"(?im)^(?:Calidad|Quality):[ \t]*\+?[1-9]", raw)):
@@ -202,10 +237,12 @@ def _levels(mods):
                if (m := re.search(r"\+(\d+) to Level of (?:all )?Minion Skills", line, re.I)))
 
 
-def _swap(base, row, equipped, item, dps_stat, decisive=False):
+def _swap(base, row, equipped, item, dps_key, decisive=False, *, minions=False):
     after = row.get("stats") or {}
     if not all(k in base and k in after for k in
                ("Life", "EnergyShield", "Spirit", "FireResist", "ColdResist", "LightningResist", "ChaosResist")):
+        return None
+    if dps_key and not isinstance(after.get(dps_key), (float, int)):
         return None
 
     def delta(k):
@@ -216,21 +253,22 @@ def _swap(base, row, equipped, item, dps_stat, decisive=False):
 
     slot = row["slot"]
     tag = {"Ring 1": "Anillo 1", "Ring 2": "Anillo 2"}.get(slot, equipped.get("name") or slot)
+    if not equipped:
+        tag += " libre"
     for attr in ("Str", "Dex", "Int"):
         if after.get("Req" + attr, 0) > after.get(attr, 9999):
             return (-2, f"{tag} · faltaría {attr}")
-    levels = _levels(item.get("mods", [])) - _levels(equipped.get("modifiers", []))
+    levels = _levels(item.get("mods", [])) - _levels(equipped.get("modifiers", [])) if minions else 0
     speed = round(100 * delta("MovementSpeedMod"))
-    dps_key = "FullDPS" if dps_stat == "FullDPS" else "MinionDPS"
-    dps = percent(dps_key)
+    dps = percent(dps_key) if dps_key else 0
+    damage_label = {"FullDPS": "% daño total", "MinionDPS": "% daño esbirro"}.get(dps_key, "% daño personaje")
     ehp = percent("TotalEHP")
     res = [("fuego", delta("FireResist")), ("hielo", delta("ColdResist")),
            ("rayo", delta("LightningResist")), ("caos", delta("ChaosResist"))]
-    changes = [("niv. esbirros", levels, 1), ("espíritu", delta("Spirit"), 10),
+    changes = [(damage_label, dps, 3), ("niv. esbirros", levels, 1), ("espíritu", delta("Spirit"), 10),
                *((name, value, 8) for name, value in res),
                ("vida", delta("Life"), 20), ("escudo", delta("EnergyShield"), 30),
                ("velocidad", speed, 5), ("bloqueo", delta("BlockChance"), 4),
-               ("% daño total" if dps_key == "FullDPS" else "% daño esbirro", dps, 3),
                ("% vida efectiva", ehp, 5)]
     gains = [f"{v:+.0f} {k}" for k, v, threshold in changes if v >= threshold]
     losses = [f"{v:+.0f} {k}" for k, v, threshold in changes
@@ -241,7 +279,7 @@ def _swap(base, row, equipped, item, dps_stat, decisive=False):
         defence = ehp if has_ehp else (
             100 * (delta("Life") + delta("EnergyShield")) / max(1, base["Life"] + base["EnergyShield"])
         )
-        # Tolerate small resistance losses, but keep the minion setup and avoid large holes.
+        # Tolerate small resistance losses, but keep reservations and avoid large holes.
         breaks_build = (levels < 0 or delta("Spirit") < 0 or defence <= -5 or dps <= -5
                         or any(v <= -8 for _, v in res))
         benefit = (defence >= 5 or levels > 0 or delta("Spirit") >= 10 or dps >= 5
@@ -280,62 +318,73 @@ def _direct_action(item, raw, fallback, reason, upgrade=False):
 
 
 def assess(raw, english, build, calc, profile):
-    """Use the best legal slot, with explicit uncertainty for a stale or incomplete snapshot."""
-    fallback = recommend(raw)
+    """Rank the legal slots, including empty slots, against one consistent PoB metric."""
+    def review(reason):
+        return {**asdict(Advice("?", reason)), "market": False}
+
     item = parse_single_item(english) if english else {}
-    direct = profile.get("decisive") is True
-    if re.search(r"(?im)^(sin identificar|no identificado|unidentified)\s*$", raw) or (item.get("properties") or {}).get("unidentified"):
-        return {**asdict(Advice("?", "Identifica el objeto primero")), "market": False}
+    if (re.search(r"(?im)^(sin identificar|no identificado|unidentified)\s*$", raw)
+            or (item.get("properties") or {}).get("unidentified")):
+        return review("Identifica el objeto primero")
     if not english:
-        if direct:
-            # Only use recognisable headers for sorting. Never send a partial translation to trade.
-            table = load_table("spanish") if "Rareza:" in raw else None
-            partial = parse_single_item(table.translate(raw)[0] if table else raw)
-            if fallback.code == "G" and partial.get("item_class") not in GEAR:
-                return {**asdict(fallback), "market": False}
-            result = _direct_action(partial, raw, fallback, "Traducción parcial · solo por tipo",
-                                    upgrade=fallback.code == "G")
-            return {**asdict(result), "market": False, "needs_price": result.code in ("V", "R", "D", "P")}
-        return {**asdict(Advice("?", "Traducción incompleta · revisa")), "market": False}
+        # A late CLI translation can still change the comparison card. Never discard from a header.
+        return review("Traducción incompleta · revisa la comparación")
+    if not profile:
+        return review("Sin perfil vinculado a esta build")
+    level = int((build or {}).get("level") or 0)
+    if profile.get("stale") or level < profile.get("level", 0):
+        return review(f"PoB {level}* · actualiza la captura antes de decidir")
+    if not (build or {}).get("variants"):
+        return review("Falta la build de PoB")
+    required = re.search(r"(?im)^(?:Requires:?[ \t]+)?Level:?[ \t]+(\d+)", english)
+    if required and int(required[1]) > level:
+        return review(f"PoB {level} · requiere nivel {required[1]}")
+
+    traits = build_traits(build, profile)
+    metric = damage_key(calc, {**profile, "traits": traits})
+    minions = "minion" in traits or metric == "MinionDPS"
+    fallback = recommend(english, minions=minions)
     if item.get("item_class") not in GEAR and item.get("rarity") != "Unique":
         return {**asdict(fallback), "market": False}
-    league = profile.get("league")
-    market = bool(trade_spec(item, league) and trade_price.price_check_enabled())
-    level = int((build or {}).get("level") or 0)
-    stale = level < profile.get("level", 0)
-    prefix = f"PoB {level}{'*' if stale else ''} · "
+    direct = profile.get("decisive") is True
+    market = bool(trade_spec(item, profile.get("league")) and trade_price.price_check_enabled())
+    prefix = f"PoB {level} · "
     choices = []
-    if profile and calc and calc.get("ok") and not calc.get("unsupported") and (build or {}).get("variants"):
+    uncertain = False
+    if calc and calc.get("ok") and not calc.get("unsupported"):
         gear = {it.get("slot"): it for it in items_in_use(build["variants"][0])}
         for row in calc.get("slots", []):
             slot = _paperdoll_slot_in_use(row.get("slot"))
+            if not slot:
+                continue
             equipped = gear.get(slot)
-            if equipped and row.get("equipped"):
-                option = _swap(calc.get("base", {}), row, equipped, item, calc.get("dps_stat"), direct)
-                if option:
-                    choices.append((*option, slot, row["stats"].get("TotalEHP", 0)))
-    required = re.search(r"(?im)^(?:Requires:?[ \t]+)?Level:?[ \t]+(\d+)", english)
+            if bool(equipped) != bool(row.get("equipped")):
+                uncertain = True
+                continue
+            option = _swap(calc.get("base", {}), row, equipped or {}, item, metric, direct, minions=minions)
+            if not option:
+                uncertain = True
+                continue
+            stats = row["stats"]
+            choices.append((*option, slot, stats.get("TotalEHP", 0), stats.get(metric, 0), not equipped))
     preferred = None
-    if direct:
-        rank, reason, preferred, _ = max(choices, key=lambda x: (x[0], x[3]),
-                                         default=(0, "Sin comparación · por tipo", None, 0))
-        if required and int(required[1]) > max(level, profile.get("level", 0)):
-            reason = f"nivel {required[1]} · {reason}"
-        advice = _direct_action(item, raw, fallback, prefix + reason,
-                                upgrade=rank == 2 or (not choices and fallback.code == "G"))
-    elif not profile:
-        advice = Advice("?", "Sin perfil vinculado a esta build")
-    elif not choices:
-        advice = Advice("?", prefix + "comparación incompleta")
-    elif required and int(required[1]) > max(level, profile.get("level", 0)):
-        advice = Advice("?", prefix + f"requiere nivel {required[1]}")
+    if not choices:
+        advice = (Advice("P", "Único o mod especial · verifica el precio")
+                  if fallback.code == "P" else Advice("?", prefix + "comparación incompleta"))
     else:
-        rank, reason, preferred, _ = max(choices, key=lambda x: (x[0], x[3]))
-        code = "G" if rank == 2 else "?"
-        if rank == -1 and not stale:
-            # A clear loss alone doesn't justify disposing of valuable bases or jewellery.
-            code = fallback.code if fallback.code in ("V", "R", "D") else "M"
-        advice = Advice(code, prefix + reason)
+        rank, reason, preferred, _, _, empty = max(choices, key=lambda x: (x[0], x[3], x[4], x[5]))
+        weapon = preferred in ("mainHand", "offHand")
+        if not metric and (weapon or minions or profile.get("focus") in ("minion", "player")):
+            advice = Advice("?", prefix + "falta el daño seleccionado en PoB")
+        elif rank != 2 and (empty or uncertain):
+            advice = Advice("?", prefix + reason + " · revisa las ranuras")
+        elif direct:
+            advice = _direct_action(item, raw, fallback, prefix + reason, upgrade=rank == 2)
+        else:
+            code = "G" if rank == 2 else "?"
+            if rank == -1:
+                code = fallback.code if fallback.code in ("V", "R", "D") else "M"
+            advice = Advice(code, prefix + reason)
     if not direct and not market and advice.code in ("D", "R", "V") and item.get("rarity") != "Normal":
         advice = Advice("?", advice.reason)
     return {**asdict(advice), "market": market, "slot": preferred,

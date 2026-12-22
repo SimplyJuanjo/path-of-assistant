@@ -64,6 +64,14 @@ def _configure_logging() -> None:
 
 IS_WINDOWS = sys.platform == "win32"
 
+_inventory_win32 = None
+if IS_WINDOWS:
+    try:
+        from app import inventory_win32 as _inventory_win32
+    except (ImportError, OSError):
+        # Older installations may not have pywin32. Auto-Compare only needs ctypes.
+        logger.warning("Inventory marks unavailable. Auto-Compare is still supported.")
+
 # Win32 constants
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -596,7 +604,17 @@ def _foreground_is_game_or_overlay() -> bool:
     return _hotkey_allowed(*_foreground_window_info())
 
 
-def _read_clipboard_text() -> str:
+def _game_clipboard_matches(hwnd: int, seq: int) -> bool:
+    title, exe, pid = _window_info(hwnd)
+    if not _clipboard_read_allowed(title, exe) or _get_clipboard_seq() != seq:
+        return False
+    owner = _user32.GetClipboardOwner()
+    if owner and owner != hwnd and (not pid or _window_info(owner)[2] != pid):
+        return False
+    return _user32.GetForegroundWindow() == hwnd
+
+
+def _read_clipboard_text(*, game_hwnd: int | None = None, expected_seq: int = 0) -> str:
     """Safely read Unicode text from the Windows clipboard without extra dependencies."""
     if not IS_WINDOWS:
         return ""
@@ -606,6 +624,10 @@ def _read_clipboard_text() -> str:
     for _ in range(3):
         if _user32.OpenClipboard(None):
             try:
+                # The foreground window may have changed while waiting for OpenClipboard.
+                # Validate the original HWND again with the clipboard locked, before reading.
+                if game_hwnd is not None and not _game_clipboard_matches(game_hwnd, expected_seq):
+                    return ""
                 handle = _user32.GetClipboardData(CF_UNICODETEXT)
                 if not handle:
                     return ""
@@ -628,9 +650,26 @@ def _get_clipboard_seq() -> int:
     return int(_user32.GetClipboardSequenceNumber())
 
 
-def _game_owns_copy(hwnd: int) -> bool:
-    """A short tap can fall between polls. Only trust a copy owned by the active game window."""
-    return bool(hwnd and _user32.GetClipboardOwner() == hwnd and _user32.GetForegroundWindow() == hwnd)
+def _copy_pressed() -> bool:
+    return all(_user32.GetAsyncKeyState(key) & 0x8000 for key in (0x11, VK_C))
+
+
+def _poll_game_copy(hwnd: int, gate: CopyGate, now: float, cursor) -> tuple[str, tuple[int, int]] | None:
+    seq = _get_clipboard_seq()
+    pressed = _copy_pressed()
+    if pressed and not gate.held:
+        logger.info("Inventory Ctrl+C detected")
+    point = gate.poll(seq, pressed, now, cursor,
+                      ready=lambda: _user32.IsClipboardFormatAvailable(CF_UNICODETEXT))
+    if point is None or _user32.GetForegroundWindow() != hwnd:
+        return None
+    text = _read_clipboard_text(game_hwnd=hwnd, expected_seq=seq).strip()
+    if _user32.GetForegroundWindow() != hwnd or _get_clipboard_seq() != seq:
+        return None
+    if not is_poe_item_text(text):
+        logger.info("Inventory copy ignored: no item header")
+        return None
+    return text, point
 
 
 class OverlayController:
@@ -651,7 +690,8 @@ class OverlayController:
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._mark_commands: queue.SimpleQueue[str] = queue.SimpleQueue()
-        self._marks_enabled = True
+        self._marks_enabled = False  # Opt in for this overlay process only.
+        self._inventory_epoch = 0
         self._last_clip_text = ""
         self._last_clip_at = 0.0
         # Items waiting for the compare request, sent by their own thread so a slow backend never
@@ -868,8 +908,30 @@ class OverlayController:
 
     def set_auto_compare(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
+            if self._auto_compare_clipboard and not enabled:
+                self._cancel_inventory()
             self._auto_compare_clipboard = bool(enabled)
         return {"auto_compare_clipboard": self._auto_compare_clipboard}
+
+    def set_inventory_marks(self, enabled: bool) -> bool:
+        with self._lock:
+            enabled = enabled and _inventory_win32 is not None
+            if self._marks_enabled and not enabled:
+                self._cancel_inventory()
+            self._marks_enabled = enabled
+            return enabled
+
+    def _cancel_inventory(self) -> None:
+        """Invalidate in-flight replies, discard queued copies and clear the worker's marks."""
+        self._inventory_epoch += 1
+        self._last_clip_text = ""
+        for pending in (self._clip_compare_queue, self._price_queue):
+            try:
+                while True:
+                    pending.get_nowait()
+            except queue.Empty:
+                pass
+        self._mark_commands.put("clear")
 
     def set_auto_hide(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
@@ -1065,12 +1127,13 @@ class OverlayController:
                 text, session_id, *job = self._clip_compare_queue.get(timeout=0.5)
             except queue.Empty:
                 continue
+            epoch = self._inventory_epoch
             background = not self._clip_compare_queue.empty()
-            if session_id != self._session_id or (background and not job):
+            if not self._auto_compare_clipboard or session_id != self._session_id or (background and not job):
                 continue
             if job:
                 marks, cell, pending = job
-                if marks.cells.get(cell) is not pending:
+                if not self._marks_enabled or marks.cells.get(cell) is not pending:
                     continue
             try:
                 resp = _http_post_json(
@@ -1079,7 +1142,7 @@ class OverlayController:
                      "inventory": bool(job), "background": background},
                     timeout=15.0,
                 )
-                if session_id != self._session_id:
+                if session_id != self._session_id or epoch != self._inventory_epoch:
                     continue
                 if job:
                     info = (resp or {}).get("advice") or {}
@@ -1096,7 +1159,7 @@ class OverlayController:
                 if resp and not background and self._mode == "mini":
                     self.set_mode("compare", activate=False)
             except Exception as exc:
-                if job:
+                if job and epoch == self._inventory_epoch:
                     self._mark_results.put((cell, pending, Advice("?", "Sin respuesta de PoB")))
                 logger.debug("Clipboard compare failed: %s", exc)
 
@@ -1106,6 +1169,7 @@ class OverlayController:
                 text, sid, session, marks, cell, pending, interim, advice = self._price_queue.get(timeout=0.5)
             except queue.Empty:
                 continue
+            epoch = self._inventory_epoch
             current = marks.cells.get(cell)
             if (session != self._session_id or not self._marks_enabled or not self._auto_compare_clipboard
                     or (current is not pending and current is not interim)):
@@ -1115,12 +1179,13 @@ class OverlayController:
                                         {"raw_text": text, "session_id": sid, "source": "clipboard"}, timeout=20) or {}
             except Exception:
                 price = {}
-            self._mark_results.put((cell, interim, combine(advice, price)))
+            if epoch == self._inventory_epoch:
+                self._mark_results.put((cell, interim, combine(advice, price)))
 
-    def _copied_item(self, text: str, grid: Grid, point: tuple[int, int], marks: Marks) -> bool:
-        if not is_poe_item_text(text):
+    def _copied_item(self, text: str, grid: Grid | None, point: tuple[int, int], marks: Marks) -> bool:
+        if not self._auto_compare_clipboard or not is_poe_item_text(text):
             return False
-        cell = grid.cell(*point)
+        cell = grid.cell(*point) if grid else None
         if cell is not None and self._marks_enabled:
             pending = Advice("…", "Comparando con PoB…")
             marks.put(cell, pending)
@@ -1134,12 +1199,17 @@ class OverlayController:
 
     def _inventory_loop(self) -> None:
         """One thread owns the click-through window, cursor coordinates and marks."""
-        from app.inventory_win32 import (
-            InventoryWindow, api, backpack_visible, client_grid, commands, down,
-            empty_slots, physical_coordinates, stash_grid, stash_tab,
-        )
+        win = _inventory_win32
 
-        physical_coordinates()
+        def read_pixels(reader, *args):
+            # A switch-off waits for a capture already in progress. No later capture
+            # can start, even if the switch changed midway through this iteration.
+            with self._lock:
+                if (self._marks_enabled and self._auto_compare_clipboard and self._visible
+                        and _user32.GetForegroundWindow() == hwnd):
+                    return reader(*args)
+            return None
+
         marks = Marks()
         pages = {n: Marks(tab=n) for n in range(1, 5)}
         all_marks = (marks, *pages.values())
@@ -1147,11 +1217,6 @@ class OverlayController:
         tab = None
         next_tab_check = next_stash_cleanup = 0.0
         layer = None
-        try:
-            layer = InventoryWindow(marks)
-            logger.info("Inventory marks ready (backpack, stash 1-4, craft, empty slot cleanup)")
-        except Exception:
-            logger.exception("Could not open inventory layer; keeping comparisons enabled")
         active = None
         game = False
         previous = set()
@@ -1163,15 +1228,18 @@ class OverlayController:
             while not self._stop_event.is_set():
                 try:
                     hwnd = _user32.GetForegroundWindow()
-                    if active != (hwnd, self._auto_compare_clipboard):
+                    epoch = self._inventory_epoch
+                    state = (hwnd, self._auto_compare_clipboard, epoch, self._session_id)
+                    if active != state:
                         for page in all_marks:
                             page.empty_once.clear()
                         tab = None
                         next_tab_check = 0.0
-                        active = (hwnd, self._auto_compare_clipboard)
-                        title, exe, _ = _foreground_window_info()
+                        active = state
+                        title, exe, _ = _window_info(hwnd)
                         game = bool(hwnd and _clipboard_read_allowed(title, exe))
                         gate = CopyGate(_get_clipboard_seq())
+                        gate.held = game and self._auto_compare_clipboard and _copy_pressed()
                         previous.clear()
                     dirty = False
                     if session != self._session_id or (game and last_game != hwnd):
@@ -1198,73 +1266,74 @@ class OverlayController:
                                         advice.code, advice.reason, advice.market_label)
                     grid = None
                     stash_area = None
+                    enabled = False
                     if game and self._auto_compare_clipboard:
-                        grid = client_grid(hwnd)
                         now = time.monotonic()
-                        left = stash_grid(grid)
-                        enabled = self._marks_enabled and self._visible
-                        held = commands()
+                        enabled = self._marks_enabled and self._visible and win is not None
+                        if enabled and layer is None:
+                            try:
+                                win.physical_coordinates()
+                                layer = win.InventoryWindow(marks)
+                                logger.info("Inventory marks ready (backpack, stash 1-4, craft, empty slot cleanup)")
+                            except Exception:
+                                logger.exception("Could not open inventory layer; keeping comparisons enabled")
+                                self.set_inventory_marks(False)
+                                enabled = False
+                        copied = None
+                        with self._lock:
+                            if self._auto_compare_clipboard and epoch == self._inventory_epoch:
+                                cursor = win.api.GetCursorPos if enabled else lambda: (0, 0)
+                                copied = _poll_game_copy(hwnd, gate, now, cursor)
+                        if copied and not enabled:
+                            self._copied_item(copied[0], None, copied[1], marks)
+                    if enabled and _user32.GetForegroundWindow() == hwnd:
+                        grid = win.client_grid(hwnd)
+                        left = win.stash_grid(grid)
+                        held = win.commands()
                         changed = held - previous
-                        if enabled and left and (changed or now >= next_tab_check) and any(p.cells for p in pages.values()):
-                            current = stash_tab(left)
+                        if left and (changed or now >= next_tab_check) and any(p.cells for p in pages.values()):
+                            current = read_pixels(win.stash_tab, left)
                             if current != tab:
                                 if tab:
                                     pages[tab].empty_once.clear()
                                 tab = current
                                 dirty = True
                             next_tab_check = now + 0.14
-                        for action in held - previous:
-                            cursor = api.GetCursorPos()
+                        for action in changed:
+                            cursor = win.api.GetCursorPos()
                             if tab and left and left.cell(*cursor) is not None and action in ("toggle", "remove", "clear"):
                                 pages[tab].command(action, left.cell(*cursor))
                             else:
                                 marks.command(action, grid.cell(*cursor))
                             dirty = True
                         previous = held
-                        seq = _get_clipboard_seq()
-                        pressed = down(0x11) and down(VK_C)
-                        if pressed and not gate.held:
-                            logger.info("Inventory Ctrl+C detected (marks=%s)", self._marks_enabled)
-                        if gate.pending and now > gate.until:
-                            logger.info("Inventory Ctrl+C expired without an item copy")
-                        point = gate.poll(seq, pressed, now, api.GetCursorPos,
-                                          owned=lambda: _game_owns_copy(hwnd))
-                        if point is not None and _user32.GetForegroundWindow() == hwnd:
-                            text = _read_clipboard_text().strip()
-                            if _user32.GetForegroundWindow() != hwnd:
-                                gate = CopyGate(_get_clipboard_seq())
-                            elif not text or _get_clipboard_seq() != seq:
-                                gate.retry(point, now)
-                            elif is_poe_item_text(text):
-                                if enabled and left and left.cell(*point) is not None:
-                                    tab = stash_tab(left)
-                                    dirty = True
-                                    logger.info("Left panel copy (stash tab=%s)", tab)
-                                else:
-                                    logger.info("Item copy received (backpack=%s)", grid.cell(*point) is not None)
-                                if tab and left and left.cell(*point) is not None:
-                                    dirty |= self._copied_item(text, left, point, pages[tab])
-                                else:
-                                    dirty |= self._copied_item(text, grid, point, marks)
+                        if copied:
+                            text, point = copied
+                            if left and left.cell(*point) is not None:
+                                tab = read_pixels(win.stash_tab, left)
+                                dirty = True
+                                logger.info("Left panel copy (stash tab=%s)", tab)
+                            if tab and left and left.cell(*point) is not None:
+                                dirty |= self._copied_item(text, left, point, pages[tab])
                             else:
-                                logger.info("Inventory copy ignored: no item header")
-                        if marks.cells and self._marks_enabled and self._visible and now >= next_panel_check:
+                                dirty |= self._copied_item(text, grid, point, marks)
+                        if marks.cells and now >= next_panel_check:
                             next_panel_check = now + 0.22
-                            visible = backpack_visible(grid)
+                            visible = read_pixels(win.backpack_visible, grid)
                             if marks.observe_panel(visible):
                                 dirty = True
                                 logger.info("Backpack panel: marks %s", "shown" if marks.shown else "hidden")
                             empty = set()
-                            if (visible and marks.shown and not down(0x01)
+                            if (visible and marks.shown and not win.down(0x01)
                                     and _user32.GetForegroundWindow() == hwnd):
-                                empty = empty_slots(grid, marks.cells)
-                                if _user32.GetForegroundWindow() != hwnd or down(0x01):
+                                empty = read_pixels(win.empty_slots, grid, marks.cells) or set()
+                                if _user32.GetForegroundWindow() != hwnd or win.down(0x01):
                                     empty.clear()
                             for col, row in marks.observe_empty(empty):
                                 dirty = True
                                 logger.info("Empty backpack slot %s%d: mark removed", chr(65 + col), row + 1)
                         if marks.shown:
-                            hover = grid.cell(*api.GetCursorPos())
+                            hover = grid.cell(*win.api.GetCursorPos())
                             hover = hover if hover in marks.cells else None
                             dirty |= hover != marks.hover
                             marks.hover = hover
@@ -1277,20 +1346,20 @@ class OverlayController:
                         if grid and tab and left and pages[tab].cells and pages[tab].shown:
                             page = pages[tab]
                             if stash_layer is None:
-                                stash_layer = InventoryWindow(page)
+                                stash_layer = win.InventoryWindow(page)
                             stash_layer.marks = page
                             stash_area = left
                             if now >= next_stash_cleanup:
                                 next_stash_cleanup = now + 0.24
-                                empty = set() if down(0x01) else empty_slots(left, page.cells)
-                                if empty and (down(0x01) or _user32.GetForegroundWindow() != hwnd
-                                              or stash_tab(left) != tab):
+                                empty = set() if win.down(0x01) else read_pixels(win.empty_slots, left, page.cells) or set()
+                                if empty and (win.down(0x01) or _user32.GetForegroundWindow() != hwnd
+                                              or read_pixels(win.stash_tab, left) != tab):
                                     empty.clear()
                                     stash_area = None
                                 for col, row in page.observe_empty(empty):
                                     dirty = True
                                     logger.info("Empty stash %s slot %s%d: mark removed", tab, chr(65+col), row+1)
-                            hover = left.cell(*api.GetCursorPos())
+                            hover = left.cell(*win.api.GetCursorPos())
                             hover = hover if hover in page.cells else None
                             dirty |= hover != page.hover
                             page.hover = hover
@@ -1366,7 +1435,7 @@ class OverlayBridge:
 
     def inventory_marks(self, action: str) -> bool:
         if action in ("enable", "disable"):
-            self._c._marks_enabled = action == "enable"
+            return self._c.set_inventory_marks(action == "enable")
         elif action in ("clear", "toggle"):
             self._c._mark_commands.put(action)
         return self._c._marks_enabled

@@ -131,6 +131,12 @@ class SessionStore:
                     source TEXT NOT NULL DEFAULT 'local', build_json TEXT NOT NULL DEFAULT ''
                 )"""
             )
+            # Preferences live on this link only. Unlinking also forgets the direct-mode opt-in.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(pob_sync_links)")}
+            if "inventory_focus" not in columns:
+                conn.execute("ALTER TABLE pob_sync_links ADD COLUMN inventory_focus TEXT")
+            if "inventory_decisive" not in columns:
+                conn.execute("ALTER TABLE pob_sync_links ADD COLUMN inventory_decisive INTEGER")
             # The build guide file added to an environment (or to one General session)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS build_guides (owner TEXT PRIMARY KEY, guide_json TEXT NOT NULL)"
@@ -315,6 +321,17 @@ class SessionStore:
         link = dict(row)
         link["build"] = _load_build(link.pop("build_json") or "{}")
         return link
+
+    def set_inventory_profile(self, link: dict, focus: str, decisive: bool) -> bool:
+        """Only change the exact link the player was looking at when they made the choice."""
+        with self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE pob_sync_links SET inventory_focus=?,inventory_decisive=? "
+                "WHERE session_id=? AND identity=? AND league=? AND fingerprint=? "
+                "AND inventory_focus IS ? AND inventory_decisive IS ?",
+                (focus, int(decisive), link["session_id"], link["identity"], link["league"],
+                 link["fingerprint"], link.get("inventory_focus"), link.get("inventory_decisive")),
+            ).rowcount)
 
     def link_character(self, sid: str, identity: str, name: str, league: str) -> bool:
         with self._connect() as conn:

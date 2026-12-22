@@ -64,17 +64,24 @@ Los chats de proyecto usan los permisos de la instancia de Codex que los ejecuta
 
 ## Marcas de mochila y alijo en Windows
 
-Con **Auto-Compare** activo, deja el cursor sobre un objeto de la mochila o de una pestaña normal del alijo y pulsa **Ctrl+C**. Cada copia marca una casilla y muestra debajo el motivo de la última sugerencia. Para objetos grandes, copia sobre la esquina superior izquierda para evitar marcas duplicadas. La leyenda y el interruptor están en **Build & HUD → Marcas de mochila y alijo**.
+> [!WARNING]
+> **Las marcas empiezan desactivadas.** Al activarlas, el overlay consulta píxeles de la pantalla periódicamente para detectar paneles, pestañas y casillas vacías. Esto puede infringir las [normas de GGG para overlays](https://www.pathofexile.com/developer/docs), que limitan la lectura de pantalla o portapapeles a una vez por pulsación manual. Puedes comparar objetos con **Ctrl+C** sin activar las marcas.
+
+1. Vincula el personaje a su chat. **Build & HUD → Marcas de mochila y alijo** usa un perfil automático para esa sesión y ese personaje. No hace falta editar archivos.
+2. En **Daño que quieres priorizar**, deja **Automático** o elige **Personaje** o **Esbirros**. El modo directo es opcional. Estos ajustes dejan intactos el filtro **PoA-Huntress** y la opción **Live price check**, desactivada por defecto.
+3. Si decides activar las marcas, enciende también **Auto-Compare**. Pon el cursor sobre el objeto y pulsa **Ctrl+C** manualmente. Verás la marca en la casilla y el motivo debajo. En objetos grandes, copia siempre desde la esquina superior izquierda para evitar duplicados.
+
+El perfil detecta rasgos a partir de las habilidades, los apoyos y el arma del conjunto que usa PoB para calcular el daño. **Automático** elige una sola cifra disponible de PoB para comparar las piezas. Prioriza el daño total configurado (`FullDPS`) y, si falta, tiene en cuenta esos rasgos al elegir entre daño del personaje (`CombinedDPS`) y del esbirro seleccionado (`MinionDPS`). Puedes fijar una de estas dos últimas opciones si juegas una build híbrida. Al cambiar de enfoque, vuelve a copiar los objetos.
 
 El alijo está calibrado a 3440 × 1440 para las pestañas normales 1 a 4 de 12 × 12 situadas después de Currency, Essence, Gem y Runa. Se identifica el botón resaltado por su posición y color. Si cambia el orden o la interfaz, limpia las marcas y revisa la calibración. Las pestañas especiales y las cuadrículas de otros tamaños quedan fuera. Cuando el detector no identifica una pestaña, la copia sigue abriendo la comparación sin poner una marca en el alijo.
 
 Si una copia no aparece, comprueba en `backend/data/overlay.log` si se detectó la pulsación, si se recibió el objeto y si cayó dentro de la mochila. Una copia muy rápida también se puede reconocer cuando la ventana activa del juego es propietaria de la nueva copia. Si el texto tarda en estar disponible, la capa reintenta la lectura durante 400 ms. Al cambiar de ventana se cancela la espera.
 
-| Marca | Sugerencia para la campaña con esbirros |
+| Marca | Sugerencia para el objeto copiado |
 |---|---|
 | G verde | Guardar una mejora de PoB o un recurso |
 | C naranja | Craftear si te interesa el resultado simulado. Vuelve a copiar tras un intento |
-| P morada | Valorar para comerciar por las ofertas comparables |
+| P morada | Revisar para comerciar por sus propiedades o las ofertas comparables |
 | D amarilla | Desencantar |
 | R azul | Reciclar por engarces o calidad |
 | V roja | Vender |
@@ -86,7 +93,15 @@ La primera línea muestra el estado y el precio si hay datos. La segunda explica
 
 ### Modo directo
 
-Para probarlo con un personaje vinculado sin exportar un XML, añade el campo `inventory_profile` en `backend/data/app_settings.json` conservando los demás ajustes. Ejemplo con valores ficticios:
+Activa **Modo directo** en **Build & HUD** si quieres una sugerencia de descarte para piezas corrientes incluso sin precio fiable. Con una comparación válida puede recomendar reciclar por calidad o engarces, desencantar raros o vender normales y mágicos. Tú decides y realizas cada operación. Si hay dudas sobre el objeto o la build, un hueco sin referencia, una captura desactualizada o una traducción incompleta, revisa la pieza antes de descartarla.
+
+**Crafteo.** Solo en modo directo y con una comparación válida, PoB puede probar una pieza mágica o rara identificada que se descartaría. Simula un modificador por escenario sobre una copia y respeta la base, los afijos existentes, los huecos y los niveles de objeto y personaje. Según la build, puede probar niveles de proyectiles en un arco, daño con arco en un carcaj, velocidad de lanzamiento en una varita, niveles de esbirros en un cetro o mejoras defensivas.
+
+La **C** indica que una tirada simulada mejoraría lo equipado. Las piezas que ya mejoran la build conservan **G**. El precio corresponde a la pieza original. La prueba cubre pocas opciones y no predice la tirada real ni su rentabilidad. El overlay nunca gasta orbes. Si haces un intento, vuelve a pulsar **Ctrl+C** sobre la pieza.
+
+### Perfiles anteriores en JSON
+
+Si ya usabas `inventory_profile` en `backend/data/app_settings.json`, conserva los demás ajustes y los campos anteriores como `account`, `file` y `snapshot` si existen. Este ejemplo mínimo usa datos ficticios de una sesión vinculada.
 
 ```json
 {
@@ -99,15 +114,9 @@ Para probarlo con un personaje vinculado sin exportar un XML, añade el campo `i
 }
 ```
 
-Consulta `active_session.id` en la respuesta de `GET /api/overlay/state` del servidor local para identificar la sesión. Usa el nombre y la liga exactos de la captura. El modo directo es opcional. Con `decisive` en `false`, las dudas se dejan para revisión. La consulta de precios tiene su propio interruptor y sigue desactivada por defecto. Este archivo es privado y está excluido de Git.
+Consulta `active_session.id` en `GET /api/overlay/state` del servidor local. Para reutilizar el perfil deben coincidir sesión, nombre y liga. `decisive` controla el modo directo y `focus` admite `auto`, `player` o `minion`. Los ajustes guardados en **Build & HUD** para ese vínculo tienen prioridad. Este archivo es privado y está excluido de Git.
 
-**Crafteo.** Una pieza mágica o rara identificada que se descartaría puede recibir C. Se comprueban los modificadores explícitos, las familias ocupadas, los huecos habituales, el nivel de objeto y el nivel del personaje. PoB prueba un modificador adicional por escenario en una copia de la pieza. Se usa una tirada intermedia del mejor grado disponible entre los atributos considerados para esbirros y defensas. La pieza hipotética debe superar la comparación con lo equipado. Las mejoras que ya sirven conservan G. Se mantiene la sugerencia de crafteo si hay precio y se muestra el precio de la pieza sin modificar.
-
-La C indica potencial. El orbe propuesto tiene resultado aleatorio. El límite de un intento es una recomendación, sin estimación de probabilidades ni de rentabilidad. Se omite la simulación si no se puede verificar la pieza, la traducción, los huecos o la build. La ausencia de C no descarta otras recetas. Nunca se usan orbes automáticamente.
-
-Se activa por perfil con `inventory_profile.decisive` en la configuración local. **Build & HUD** indica si está activo. Mantiene G para mejoras y recursos y P para posibles ventas entre jugadores, únicos y modificadores especiales detectados. En las piezas corrientes sustituye M y las dudas de precio por una acción sobre la pieza copiada. Si tiene calidad o engarces, R. En los demás casos, D para raros y V para normales o mágicos. Los objetos sin identificar o irreconocibles pueden seguir en revisión.
-
-Para este perfil se considera mejora ganar un nivel de esbirros, 10 de espíritu, 5 % de vida efectiva o daño, 5 puntos de movimiento, 4 de bloqueo u 8 de una resistencia. Se descartan como mejoras los cambios que incumplen requisitos de atributos, pierden niveles de esbirros o espíritu, pierden al menos 8 puntos de una resistencia efectiva o reducen en 5 % o más la vida efectiva o el daño calculado. Si falta vida efectiva, se usa la suma de vida y escudo como aproximación. Cuando faltan datos de PoB o de traducción se usa el tipo y los atributos reconocidos. Se puede perder valor al seguir estas sugerencias. El jugador hace cada operación en el juego.
+### Cómo se actualizan las marcas
 
 Al abrir con `launch_overlay.vbs`, el lanzador oculto espera a que termine el proceso que ha abierto. Si devuelve un error y PoE 2 sigue abierto, intenta recuperar el overlay hasta dos veces. El cierre normal no reinicia nada. El registro `backend/data/overlay.log` conserva el inicio, la salida y el estado de las marcas entre sesiones.
 
@@ -119,7 +128,7 @@ Si una pieza sustituye directamente a otra sin dejar la casilla vacía, pulsa **
 
 Cada pestaña y la mochila de 12 × 5 guardan sus marcas por separado. Mover el objeto entre ellas requiere volver a copiarlo en su destino. Pasa el cursor por una marca para recuperar su motivo.
 
-Si el perfil de inventario se vinculó al fork de PoB2, la sesión usa su última captura automática. Comprueba la hora en **Quick AI**. Al volver a abrir el fork, selecciona el personaje y activa **Auto-refresh (2 min)**. Puedes minimizarlo. Si la sesión sigue usando una copia pública, **Actualizar desde poe.ninja** permite renovarla. Las modificaciones locales con **Equipped** tienen prioridad. **Refresh PoB2** importa el XML guardado en disco y puede sustituir cambios. El asterisco junto al nivel de PoB indica que el último nivel conocido en juego es mayor. En ese caso las mejoras son provisionales. Solo el modo directo permite sugerencias de descarte con la copia anterior.
+Comprueba la hora de la captura en **Quick AI**. Al volver a abrir el fork de PoB2, selecciona el personaje y activa **Auto-refresh (2 min)**. Puedes minimizarlo. Si la sesión sigue usando una copia pública, **Actualizar desde poe.ninja** permite renovarla. Las modificaciones locales con **Equipped** tienen prioridad. **Refresh PoB2** importa el XML guardado en disco y puede sustituir cambios. Si la captura vinculada tiene más de seis minutos o el registro indica un nivel superior al de PoB, actualízala y vuelve a copiar el objeto antes de descartarlo, también en modo directo.
 
 PoB prueba las ranuras compatibles sobre la build seleccionada. La recomendación compara vida, escudo, vida efectiva, bloqueo, movimiento, resistencias efectivas, requisitos, espíritu, niveles de esbirros y daño cuando está disponible. El daño del esbirro seleccionado solo representa a ese esbirro. El color verde tiene prioridad sobre el morado. Revisa reservas, efectos especiales y posibles cambios de equipo posteriores a la exportación.
 

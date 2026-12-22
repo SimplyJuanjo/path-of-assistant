@@ -45,8 +45,8 @@ Tower Shields|Traps|Two Hand Maces|Two Hand Swords|Wands|Shields
 """.strip().replace("\n", "").split("|"))
 
 
-def recommend(text: str) -> Advice:
-    """Conservative campaign priorities for a minion Witch, using only copied, visible stats."""
+def recommend(text: str, *, minions: bool = True) -> Advice:
+    """Conservative hints from visible stats. The caller chooses whether minion rolls matter."""
     if re.search(r"(?im)^(sin identificar|no identificado|unidentified)\s*$", text):
         return Advice("?", "Identifica el objeto primero")
     unknown = []
@@ -72,7 +72,7 @@ def recommend(text: str) -> Advice:
     life = stats.get("max_life", 0)
     total = res.get("total_elemental_res", 0) + res.get("chaos", 0)
     mods = "\n".join(item.get("mods", []))
-    if re.search(r"\+\d+ to Level of (?:all )?Minion Skills", mods, re.I):
+    if minions and re.search(r"\+\d+ to Level of (?:all )?Minion Skills", mods, re.I):
         return Advice("G", "Niveles de esbirros")
     if stats.get("spirit", 0) >= 20 or (slot == "Sceptres" and (
         item.get("defences", {}).get("spirit", 0) >= 120 or "increased Spirit" in mods
@@ -86,7 +86,7 @@ def recommend(text: str) -> Advice:
         return Advice("P", "Modificador especial · verifica el precio")
     if props.get("corrupted") or props.get("mirrored") or item.get("rune_mods"):
         return Advice("?", "Objeto modificado o con runas")
-    if slot == "Sceptres" or item.get("base_type") == "Lunar Amulet":
+    if minions and (slot == "Sceptres" or item.get("base_type") == "Lunar Amulet"):
         return Advice("?", "Posible base para esbirros")
     if any(not line.startswith("(no known base type") for line in unknown):
         return Advice("?", "Hay propiedades sin traducir")
@@ -111,12 +111,13 @@ class Grid:
     width: int
     height: int
     rows: int = 5
+    client_size: tuple[int, int] | None = field(default=None, compare=False)
 
     @classmethod
     def from_client(cls, left: int, top: int, width: int, height: int) -> Grid:
         scale = height / 1440
         return cls(left + width - round(865 * scale), top + round(787 * scale),
-                   round(842 * scale), round(351 * scale))
+                   round(842 * scale), round(351 * scale), client_size=(width, height))
 
     def cell(self, x: int, y: int) -> tuple[int, int] | None:
         x, y = x - self.x, y - self.y
@@ -209,30 +210,25 @@ class CopyGate:
     def __init__(self, seq: int):
         self.seq = seq
         self.held = False
+        self.updated = False
         self.pending: tuple[int, int] | None = None
         self.until = 0.0
-        self.retry_at: float | None = None
 
-    def retry(self, point, now: float) -> None:
-        # Windows can announce EmptyClipboard before the game's Unicode data is ready.
-        if now < self.until:
-            self.pending = point
-            self.retry_at = now + 0.03
-
-    def poll(self, seq: int, pressed: bool, now: float, cursor, *, owned=None) -> tuple[int, int] | None:
+    def poll(self, seq: int, pressed: bool, now: float, cursor, *, ready=None) -> tuple[int, int] | None:
         changed, self.seq = seq != self.seq, seq
         if now > self.until:
-            self.pending = self.retry_at = None
+            self.pending = None
         if pressed and not self.held:
             self.pending = cursor()
             self.until = now + 0.4
-            self.retry_at = None
+            self.updated = False
         self.held = pressed
-        if changed and self.pending is None and owned and owned():
-            self.pending = cursor()
-            self.until = now + 0.4
-        if self.pending is not None and (changed or (self.retry_at is not None and now >= self.retry_at)):
-            self.retry_at = None
-            point, self.pending = self.pending, None
-            return point
-        return None
+        # EmptyClipboard may update the sequence before Unicode text is available.
+        # Wait on metadata only. Once the caller can read, this press is spent.
+        if self.pending is None:
+            return None
+        self.updated |= changed
+        if not self.updated or (ready and not ready()):
+            return None
+        point, self.pending = self.pending, None
+        return point

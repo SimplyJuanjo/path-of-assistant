@@ -31,6 +31,7 @@ import {
   AttachedBuildElement,
   ClientLogState,
   CodexSession,
+  InventoryFocus,
   MobalyticsBuild,
   ModelMode,
   OverlayComparisonResult,
@@ -51,6 +52,7 @@ import {
   streamChat,
   syncLocalPoB2Build,
   undoOverlayLocalChanges,
+  updateInventoryProfile,
   updateOverlayConfig,
 } from "@/lib/api";
 import { DrawerHotkey, hotkeyFromEvent } from "@/lib/hotkey";
@@ -59,6 +61,7 @@ import ComparisonCard from "./ComparisonCard";
 import { useKeptScroll } from "@/lib/useKeptScroll";
 import MarkdownRenderer from "./MarkdownRenderer";
 import OverlayChatControls, { ChatAction } from "./OverlayChatControls";
+import OverlayInventoryProfile from "./OverlayInventoryProfile";
 import OverlayLootFilter from "./OverlayLootFilter";
 import OverlayPoB2Sync from "./OverlayPoB2Sync";
 import OverlayVoice from "./OverlayVoice";
@@ -167,10 +170,14 @@ export default function OverlayHUD() {
   const [syncRevision, setSyncRevision] = useState(0);
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [customLogPath, setCustomLogPath] = useState<string>("");
-  const [marksEnabled, setMarksEnabled] = useState(true);
+  const [marksEnabled, setMarksEnabled] = useState(false);
+  const [marksBusy, setMarksBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileNotice, setProfileNotice] = useState("");
-  const lastRevision = useRef("");
+  const [savingInventory, setSavingInventory] = useState(false);
+  const [inventoryError, setInventoryError] = useState("");
+  const inventoryWrite = useRef<{ changed: boolean } | null>(null);
+  const lastRevision = useRef<string | null>(null);
 
   // Quick AI Chat state
   const [messages, setMessages] = useState<OverlayChatMsg[]>([]);
@@ -189,7 +196,9 @@ export default function OverlayHUD() {
   const [chatError, setChatError] = useState("");
   const actionPending = useRef(false);
   const chatVisible = mode === "drawer" && drawerTab === "chat";
-  const sessionLocked = !state || isStartingChat || isStreaming || isRefreshingPoB || isEquipping || isUndoingLocal;
+  const buildVisible = mode === "drawer" && drawerTab === "build";
+  const buildChecked = useRef(false);
+  const sessionLocked = !state || isStartingChat || isStreaming || isRefreshingPoB || isEquipping || isUndoingLocal || savingInventory;
   const chatLocked = sessionLocked || Boolean(codex?.busy);
   const abortRef = useRef<AbortController | null>(null);
   const turnIdRef = useRef<string | null>(null);
@@ -212,10 +221,10 @@ export default function OverlayHUD() {
     }, 3200);
   }, []);
 
-  const loadState = useCallback(async (sessionId?: string | null) => {
+  const loadState = useCallback(async (sessionId?: string | null, saved?: OverlayStateResponse) => {
     const request = ++stateRequest.current;
     try {
-      const data = await getOverlayState(sessionId);
+      const data = saved ?? await getOverlayState(sessionId);
       if (request !== stateRequest.current) return false;
       const id = data.active_session?.id || "";
       if (sessionId && id !== sessionId) {
@@ -239,12 +248,17 @@ export default function OverlayHUD() {
         setManualPaste("");
         setCompareError("");
         setEquipError("");
+        setInventoryError("");
         setAttachCompared(true);
       }
       setState(data);
       const revision = data.inventory?.revision || "";
-      if (lastRevision.current && lastRevision.current !== revision) {
-        getBridge()?.inventory_marks?.("clear").catch(() => {});
+      if (lastRevision.current !== null && (changed || lastRevision.current !== revision)) {
+        getBridge()?.inventory_marks?.("clear").catch(() => {
+          if (selectedSessionIdRef.current === id && lastRevision.current === revision) {
+            setInventoryError("No se pudieron borrar las marcas anteriores. Bórralas antes de comparar.");
+          }
+        });
       }
       lastRevision.current = revision;
       setClientLog(data.client_log);
@@ -263,6 +277,39 @@ export default function OverlayHUD() {
       return false;
     }
   }, [followChat]);
+
+  const saveInventory = async (focus: InventoryFocus, decisive: boolean) => {
+    const id = selectedSessionId;
+    const profile = state?.inventory;
+    if (sessionLocked || actionPending.current || inventoryWrite.current || profileBusy ||
+        !id || id !== selectedSessionIdRef.current || id !== state?.active_session?.id ||
+        !profile?.customizable || !profile.revision || profile.revision !== lastRevision.current) return;
+    const write = { changed: false };
+    inventoryWrite.current = write;
+    setSavingInventory(true);
+    setInventoryError("");
+    const request = stateRequest.current;
+    try {
+      const next = await updateInventoryProfile(id, { focus, decisive, revision: profile.revision });
+      if (selectedSessionIdRef.current !== id) return;
+      inventoryWrite.current = null;
+      // Coalesce SSE notifications during the POST into a single fresh read.
+      const current = !write.changed && request === stateRequest.current;
+      const loaded = await loadState(id, current ? next : undefined);
+      if (loaded && selectedSessionIdRef.current === id) {
+        flashNotice(marksEnabled ? "Perfil guardado. Vuelve a copiar los objetos para marcarlos." : "Perfil guardado para este personaje.");
+      }
+    } catch (err) {
+      if (selectedSessionIdRef.current !== id) return;
+      inventoryWrite.current = null;
+      setInventoryError(err instanceof Error && !(err instanceof TypeError) ? err.message : "No se pudo guardar el perfil de inventario.");
+      // A stale revision must be reloaded before the player can retry.
+      await loadState(id);
+    } finally {
+      inventoryWrite.current = null;
+      setSavingInventory(false);
+    }
+  };
 
   const refreshProfile = useCallback(async (id: string) => {
     setProfileBusy(true);
@@ -356,11 +403,36 @@ export default function OverlayHUD() {
     };
   }, [initialized, chatVisible, isStreaming, isStartingChat, selectedSessionId, loadState]);
 
+  // An identical PoB snapshot can renew its timestamp without a build_updated event.
+  useEffect(() => {
+    if (!buildVisible) {
+      buildChecked.current = false;
+      return;
+    }
+    if (buildChecked.current || sessionLocked || profileBusy || actionPending.current || inventoryWrite.current) return;
+    buildChecked.current = true;
+    void loadState(selectedSessionIdRef.current || null);
+  }, [buildVisible, sessionLocked, profileBusy, loadState]);
+
+  // The native layer can turn itself off if its window could not open.
+  useEffect(() => {
+    if (!isNative || !buildVisible || marksBusy) return;
+    let active = true;
+    const refresh = () => getBridge()?.inventory_marks?.("status").then((enabled) => {
+      if (active) setMarksEnabled(enabled);
+    }).catch(() => {});
+    refresh();
+    window.addEventListener("pywebviewready", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("pywebviewready", refresh);
+    };
+  }, [isNative, buildVisible, marksBusy]);
+
   // The drawer hotkey lives in the native overlay process; ask it once the pywebview bridge is ready.
   useEffect(() => {
     if (!isNative) return;
     const load = () => {
-      getBridge()?.inventory_marks?.("status").then(setMarksEnabled).catch(() => {});
       getBridge()
         ?.get_hotkey?.()
         .then((res) => res?.hotkey?.label && setDrawerKey(res.hotkey.label))
@@ -557,6 +629,10 @@ export default function OverlayHUD() {
           setEquipError("");
         } else if (msg.type === "loot_filter_updated") {
           if (msg.payload?.session_id === selectedSessionIdRef.current) setLootChanged(true);
+        } else if (msg.type === "inventory_profile_updated") {
+          if (msg.payload?.session_id !== selectedSessionIdRef.current || actionPending.current) return;
+          if (inventoryWrite.current) inventoryWrite.current.changed = true;
+          else void loadState(selectedSessionIdRef.current);
         } else if (msg.type === "build_updated") {
           if (msg.payload?.session_id !== selectedSessionIdRef.current) return;
           setSyncRevision((n) => n + 1);
@@ -1730,34 +1806,37 @@ export default function OverlayHUD() {
             <section className="space-y-2.5 rounded-lg border border-[#503428] bg-[#110809] p-3 text-[11px] text-[#d6c9bf]">
               <label className="flex items-center justify-between font-serif text-xs font-semibold text-[#dfba78]">
                 Marcas de mochila y alijo
-                <input type="checkbox" className="accent-[#dfba78]" checked={marksEnabled}
+                <input type="checkbox" className="accent-[#dfba78]" checked={marksEnabled} disabled={marksBusy}
+                  aria-describedby="inventory-marks-hint"
                   onChange={(e) => {
-                    getBridge()?.inventory_marks?.(e.target.checked ? "enable" : "disable")
-                      .then(setMarksEnabled).catch(() => flashNotice("No se pudo cambiar la capa."));
+                    const bridge = getBridge();
+                    if (!bridge?.inventory_marks) return;
+                    setMarksBusy(true);
+                    bridge.inventory_marks(e.target.checked ? "enable" : "disable")
+                      .then(setMarksEnabled).catch(() => flashNotice("No se pudo cambiar la capa."))
+                      .finally(() => setMarksBusy(false));
                   }} />
               </label>
+              <p id="inventory-marks-hint" className="rounded border border-amber-500/25 bg-amber-500/5 px-2 py-1.5 leading-snug text-amber-200">
+                Mientras se muestran las marcas, el overlay lee periódicamente píxeles del juego para reconocer los paneles y las casillas vacías. Esto puede incumplir las normas de GGG.
+              </p>
               {state?.inventory ? (
-                <div className="space-y-1 rounded bg-black/30 px-2 py-1.5">
-                  <p className="text-[#e7c68b]">{state.inventory.name} · PoB {state.build?.level} · {state.inventory.league}</p>
-                  {state.inventory.decisive && (
-                    <p className="text-[#ffce49]">Modo directo · Elige qué hacer incluso sin precio fiable. Tú confirmas en el juego.</p>
-                  )}
-                  {Number(state.build?.level) < state.inventory.level && (
-                    <p className="text-amber-300">* El registro ya indica nivel {state.inventory.level}. Confirma las mejoras antes de cambiar equipo.</p>
-                  )}
-                  {state.inventory.refresh ? (
-                    <button type="button" className="text-[#b9dbfb] underline disabled:opacity-60"
-                      disabled={profileBusy} onClick={() => void refreshProfile(selectedSessionId)}>
-                      {profileBusy ? "Consultando…" : "Actualizar desde poe.ninja"}
-                    </button>
-                  ) : state.character_sync?.source === "pob_auto" && state.character_sync.snapshot_at ? (
-                    <p>Equipo de PoB2 · Última captura {new Date(state.character_sync.snapshot_at * 1000).toLocaleString("es-ES")}</p>
-                  ) : <p>Se usa el equipo de la build local.</p>}
-                  {profileNotice && <p>{profileNotice}</p>}
-                  <p>{state.inventory.trade ? "Ofertas activas · hasta 4 consultas nuevas/min" : "Consulta de ofertas desactivada"}</p>
-                </div>
-              ) : <p>Esta sesión no tiene un perfil de comercio vinculado.</p>}
-              <p>{prefs.auto_compare_clipboard
+                <OverlayInventoryProfile
+                  profile={state.inventory}
+                  buildLevel={state.build?.level}
+                  sync={state.character_sync}
+                  disabled={sessionLocked}
+                  saving={savingInventory}
+                  error={inventoryError}
+                  refreshing={profileBusy}
+                  notice={profileNotice}
+                  onRefresh={() => void refreshProfile(selectedSessionId)}
+                  onChange={saveInventory}
+                />
+              ) : <p>Vincula tu personaje o carga una build de PoB2 para detectar el perfil de inventario.</p>}
+              <p>{!marksEnabled
+                ? "Las marcas están desactivadas."
+                : prefs.auto_compare_clipboard
                 ? "Ctrl+C marca una casilla de tu mochila o del alijo normal (1–4). Pasa el ratón sobre la marca para ver el motivo y el precio."
                 : "Activa Auto-Compare para marcar objetos con Ctrl+C."}</p>
               <div className="grid grid-cols-2 gap-1.5">

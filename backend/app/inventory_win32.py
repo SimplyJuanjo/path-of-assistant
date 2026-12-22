@@ -79,7 +79,7 @@ def backpack_visible(grid: Grid) -> bool | None:
 
 def stash_grid(pack: Grid) -> Grid | None:
     # Calibrated 3440 x 1440 client. The numbered 12x12 tabs are on the left.
-    if (pack.width, pack.height) != (842, 351):
+    if pack.client_size != (3440, 1440):
         return None
     return Grid(pack.x - 2575 + 22, pack.y - 787 + 167, 840, 840, 12)
 

@@ -16,6 +16,9 @@ def test_stash_geometry_and_active_tab():
     assert g.cell(862, 1006) is None
     assert g.rect((11, 11)) == (770, 770, 840, 840)
     assert stash_grid(Grid.from_client(0, 0, 1920, 1080)) is None
+    assert stash_grid(Grid.from_client(0, 0, 2560, 1440)) is None
+    assert stash_grid(Grid.from_client(0, 0, 3840, 1440)) is None
+    assert stash_grid(Grid.from_client(-3440, 80, 3440, 1440)).cell(-3418, 247) == (0, 0)
     for selected in (1, 2, 3, 4, None):
         def pixel(x, y):
             if y == g.y - 3:
@@ -31,6 +34,7 @@ def test_stash_geometry_and_active_tab():
 
 def test_same_coordinate_in_pack_and_tabs_separates_late_results():
     controller = oa.OverlayController(1)
+    controller._marks_enabled = True
     pages = [Marks(tab=n) for n in range(5)]
     for page in pages:
         grid = Grid(0, 0, 840, 840, 12) if page.tab else Grid(0, 0, 842, 351)
@@ -79,10 +83,12 @@ def test_stash_copy_switch_and_return_while_price_is_pending(monkeypatch):
 
     monkeypatch.setattr(c._stop_event, "wait", wait)
     monkeypatch.setattr(oa, "time", SimpleNamespace(monotonic=lambda: 1+i))
-    monkeypatch.setattr(oa, "_user32", SimpleNamespace(GetForegroundWindow=lambda: 1))
-    monkeypatch.setattr(oa, "_foreground_window_info", lambda: ("", "PathOfExileSteam.exe", 1))
+    monkeypatch.setattr(oa, "_user32", SimpleNamespace(
+        GetForegroundWindow=lambda: 1, GetAsyncKeyState=lambda vk: 0x8000 if frames[i][1] else 0,
+        IsClipboardFormatAvailable=lambda fmt: True))
+    monkeypatch.setattr(oa, "_window_info", lambda hwnd: ("", "PathOfExileSteam.exe", 1))
     monkeypatch.setattr(oa, "_get_clipboard_seq", lambda: frames[i][2])
-    monkeypatch.setattr(oa, "_read_clipboard_text", lambda: MAGIC)
+    monkeypatch.setattr(oa, "_read_clipboard_text", lambda **kw: MAGIC)
     monkeypatch.setattr(win, "InventoryWindow", Layer)
     monkeypatch.setattr(win, "physical_coordinates", lambda: None)
     monkeypatch.setattr(win, "client_grid", lambda hwnd: Grid.from_client(0, 0, 3440, 1440))

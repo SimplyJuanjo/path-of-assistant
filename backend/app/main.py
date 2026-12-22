@@ -29,6 +29,7 @@ from app import codex_chats
 from app.app_settings import apply_saved_cli_choices, router as app_settings_router
 from app.local_voice import router as voice_router
 from app.loot_filter import FilterError, LootFilter
+from app.inventory_build import for_card as inventory_card
 from app.inventory_craft import suggest as suggest_craft
 from app.build_guide import MAX_UPLOAD_BYTES, build_level, guide_view, parse_guide, suggest_stage
 from app.cache import cache
@@ -1043,6 +1044,12 @@ def _linked_character(session: dict | None) -> dict:
     return result
 
 
+async def _inventory_profile(build: dict | None, sid: str, log: dict) -> dict:
+    # PoB's gem catalog can require a worker call the first time we see a build.
+    return await asyncio.to_thread(inventory_advice.profile_for, build, log, session_id=sid,
+                                   get_link=session_store.pob_link)
+
+
 @app.get("/api/overlay/state")
 async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
     """Return the active build and, during a local simulation, the actual character separately."""
@@ -1054,15 +1061,13 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
     inventory = None
     if active_session and active_session.get("loaded_build"):
         lb = active_session["loaded_build"]
-        profile = inventory_advice.profile_for(lb, client_log_state, session_id=active_session["id"],
-                                               get_link=session_store.pob_link)
+        profile = await _inventory_profile(lb, active_session["id"], client_log_state)
         if profile:
             inventory = {
                 "name": profile["name"], "league": profile["league"], "level": profile["level"],
                 "refresh": inventory_advice.can_refresh(profile, lb, active_session["id"]),
                 "trade": inventory_advice.trade_price.price_check_enabled(),
-                "decisive": profile.get("decisive") is True,
-                "revision": Path(lb.get("pob_xml_path") or "").stem,
+                **{k: profile[k] for k in ("decisive", "revision", "traits", "focus", "stale", "customizable")},
             }
 
     return {
@@ -1202,6 +1207,7 @@ async def _overlay_translated_character_dps(
     build_xml: str,
     raw_text: str,
     stamp: float | None = None,
+    profile: dict | None = None,
 ) -> None:
     """Translate a non-English item, let PoB2 equip it, and update the overlay card."""
     reason: dict[str, Any] | None = None
@@ -1214,6 +1220,8 @@ async def _overlay_translated_character_dps(
             pob_calc = await asyncio.to_thread(pob_engine.compare_item, build_xml, translated["text"])
             if not pob_calc:
                 reason = _engine_failure_reason()
+            elif profile:
+                pob_calc = inventory_card(pob_calc, profile)
         else:
             reason = character_unavailable("translation_failed", detail=str(translated.get("error") or ""))
     except Exception as exc:  # never leave the card stuck on "translating"
@@ -1260,8 +1268,8 @@ async def inventory_price(req: OverlayCompareRequest):
     if not req.session_id or not looks_like_item_copy(req.raw_text):
         return {"label": "sin perfil"}
     session = session_store.get_session(req.session_id, include_messages=False, include_build=True)
-    profile = inventory_advice.profile_for((session or {}).get("loaded_build"), overlay_hub.poll_client_log(),
-                                           session_id=req.session_id, get_link=session_store.pob_link)
+    profile = await _inventory_profile((session or {}).get("loaded_build"), req.session_id,
+                                       overlay_hub.poll_client_log())
     if not profile:
         return {"label": "sin liga vinculada"}
     text = req.raw_text
@@ -1353,10 +1361,8 @@ async def _compare_item(
         raise HTTPException(status_code=404, detail="That session does not exist.")
     active_session = _resolve_active_overlay_session(req.session_id)
     loaded_build = active_session.get("loaded_build") if active_session else None
-    profile = inventory_advice.profile_for(
-        loaded_build, overlay_hub.poll_client_log(), session_id=(active_session or {}).get("id"),
-        get_link=session_store.pob_link,
-    ) if req.inventory else {}
+    profile = await _inventory_profile(loaded_build, (active_session or {}).get("id"),
+                                       overlay_hub.poll_client_log()) if loaded_build else {}
     quick = inventory_advice.quick_advice(req.raw_text, loaded_build, profile) if req.inventory else None
     # Exact character stats from the user's own PoB2 install; ``reason`` says why there are none
     pob_calc = None
@@ -1401,6 +1407,8 @@ async def _compare_item(
         pob_calc = await asyncio.to_thread(pob_engine.compare_item, build_xml, pob_text)
         if not pob_calc:
             reason = _engine_failure_reason()
+        elif profile:
+            pob_calc = inventory_card(pob_calc, profile)
     try:
         comparison = compare_item_against_build(
             req.raw_text,
@@ -1412,7 +1420,7 @@ async def _compare_item(
         raise HTTPException(status_code=400, detail=str(exc))
 
     advice = None
-    if req.inventory:
+    if req.inventory or (profile and pob_calc and not req.slot_override):
         try:
             english = pob_text
             if not english and not build_xml and not quick:
@@ -1474,7 +1482,7 @@ async def _compare_item(
     if pending:
         task = asyncio.create_task(
             _overlay_translated_character_dps(
-                req, loaded_build, build_xml, req.raw_text, overlay_hub.latest_comparison_at
+                req, loaded_build, build_xml, req.raw_text, overlay_hub.latest_comparison_at, profile
             )
         )
         _background_tasks.add(task)
@@ -1493,6 +1501,29 @@ EQUIP_LAST_COMPARED_MAX_AGE_S = 15 * 60
 _PAPERDOLL_TO_POB_SLOT = {paperdoll: pob for pob, paperdoll in POB_SLOT_MAP.items()}
 # One build change at a time: an equip reads, changes and stores the session build
 _local_change_lock = asyncio.Lock()
+
+
+class InventoryPreferenceRequest(BaseModel):
+    focus: Literal["auto", "player", "minion"]
+    decisive: bool = Field(strict=True)
+    revision: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/api/overlay/inventory-profile/{session_id}", dependencies=[Depends(codex_chats.local_request)])
+async def update_inventory_profile(session_id: str, req: InventoryPreferenceRequest):
+    async with _local_change_lock:
+        session = session_store.get_session(session_id, include_messages=False, include_build=True)
+        link = session_store.pob_link(session_id)
+        if not session or not link:
+            raise HTTPException(409, "Vincula el personaje en PoB2 antes de cambiar el perfil.")
+        profile = await _inventory_profile(session.get("loaded_build"), session_id, overlay_hub.poll_client_log())
+        if (not profile.get("customizable") or profile["revision"] != req.revision
+                or not session_store.set_inventory_profile(link, req.focus, req.decisive)):
+            raise HTTPException(409, "El personaje o la build ha cambiado. Actualiza el perfil y vuelve a intentarlo.")
+    if overlay_hub.latest_comparison_meta.get("session_id") == session_id:
+        overlay_hub.clear_comparison()
+    overlay_hub.publish("inventory_profile_updated", {"session_id": session_id})
+    return await overlay_state_endpoint(session_id)
 
 
 @app.post("/api/overlay/refresh-profile")

@@ -545,7 +545,8 @@ def parse_pob_xml(xml_text: str, source_url: str = "") -> dict[str, Any]:
 
         skill_parent = target_ss if target_ss is not None else skills_el
         main_skill_candidates = skill_parent.findall("Skill")
-        for sk_el in skill_parent.findall("Skill"):
+        main_index = build_el.get("mainSocketGroup") if build_el is not None else None
+        for index, sk_el in enumerate(main_skill_candidates, start=1):
             if sk_el.attrib.get("enabled", "true").lower() == "false":
                 continue
             source = (sk_el.attrib.get("source") or "").strip()
@@ -592,6 +593,7 @@ def parse_pob_xml(xml_text: str, source_url: str = "") -> dict[str, Any]:
                 skills_out.append(
                     {
                         "name": active_name,
+                        **({"main": True} if str(index) == main_index else {}),
                         "icon_url": "",
                         "gem_icon_url": "",
                         "level": active_level,

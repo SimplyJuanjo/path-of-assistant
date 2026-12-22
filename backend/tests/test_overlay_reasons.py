@@ -319,14 +319,8 @@ def test_clipboard_is_read_only_while_the_game_is_in_front():
 def test_clipboard_compare_is_queued_instead_of_posted_on_the_poll_thread(monkeypatch):
     import overlay_app as oa
 
-    controller = oa.OverlayController.__new__(oa.OverlayController)
-    import queue
-    import threading
-
-    controller._clip_compare_queue = queue.Queue()
+    controller = oa.OverlayController(1)
     oa.OverlayBridge(controller).set_session_id("active-session")
-    controller._stop_event = threading.Event()
-    controller.base_url = "http://127.0.0.1:1"
     controller._mode = "drawer"
     posted: list[str] = []
 

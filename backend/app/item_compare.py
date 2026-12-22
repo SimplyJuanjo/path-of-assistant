@@ -557,14 +557,14 @@ def character_impact_from_pob(
 
     dps_before = _num(base, dps_stat)
     dps_after = _num(after, dps_stat)
-    if dps_before is None or dps_after is None:
+    if not pob_calc.get("exact_metric") and dps_stat != "MinionDPS" and (dps_before is None or dps_after is None):
         dps_before, dps_after = _num(base, "TotalDPS"), _num(after, "TotalDPS")
     impact: dict[str, Any] = {
         "source": "PoB2",
         "pob_slot": chosen.get("slot"),
         "slot": matched_slot,
         "dps_stat": dps_stat,
-        "dps_label": "Full DPS" if dps_stat == "FullDPS" else "Combined DPS",
+        "dps_label": {"FullDPS": "Full DPS", "MinionDPS": "Minion DPS"}.get(dps_stat, "Combined DPS"),
         "dps_before": round(dps_before, 1) if dps_before is not None else None,
         "dps_after": round(dps_after, 1) if dps_after is not None else None,
         "dps_pct": None,
@@ -671,10 +671,16 @@ def compare_item_against_build(
         str(it.get("slot")): it for it in build_items if it.get("slot")
     }
 
-    # Allow user to toggle between matching slots (e.g., Left Ring vs Right Ring)
+    # Keep occupied slots first by default. PoB2 also simulates compatible empty slots
+    # (e.g. Ring 2 with no selItem), which the paperdoll alone cannot confirm.
     available_slots = [s for s in candidate_slots if s in items_by_slot]
+    if pob_calc and pob_calc.get("ok"):
+        offered_slots = {_paperdoll_slot_in_use(row.get("slot")) for row in pob_calc.get("slots") or []}
+        if "leftRing" in candidate_slots and "extraRing" in offered_slots:
+            candidate_slots = [*candidate_slots, "extraRing"]
+        available_slots.extend(s for s in candidate_slots if s in offered_slots and s not in items_by_slot)
     matched_slot: str | None = None
-    if slot_override and slot_override in items_by_slot:
+    if slot_override and (slot_override in items_by_slot or slot_override in available_slots):
         matched_slot = slot_override
     elif available_slots:
         matched_slot = available_slots[0]
@@ -682,7 +688,8 @@ def compare_item_against_build(
         matched_slot = candidate_slots[0]
 
     equipped = items_by_slot.get(matched_slot) if matched_slot else None
-    if not equipped:
+    character = character_impact_from_pob(pob_calc, matched_slot)
+    if not equipped and not character:
         return {
             "verdict": "inspect",
             "matched_slot": matched_slot,
@@ -701,8 +708,10 @@ def compare_item_against_build(
             ),
         }
 
-    eq_metrics = _extract_metrics_from_equipped(equipped)
-    cand_dps = candidate.get("dps") or {}
+    # An empty slot has no item baseline. Only report deltas measured by PoB2 in that case.
+    eq_metrics = _extract_metrics_from_equipped(equipped) if equipped else {}
+    candidate_metrics = candidate if equipped else {}
+    cand_dps = candidate_metrics.get("dps") or {}
     eq_dps = eq_metrics.get("dps") or {}
 
     deltas: dict[str, Any] = {}
@@ -733,7 +742,7 @@ def compare_item_against_build(
         }
 
     # 2. Defences delta
-    cand_def = candidate.get("defences") or {}
+    cand_def = candidate_metrics.get("defences") or {}
     eq_def = eq_metrics.get("defences") or {}
     def_deltas: dict[str, float] = {}
     for key in ("armour", "evasion_rating", "energy_shield", "block_chance", "spirit"):
@@ -747,7 +756,7 @@ def compare_item_against_build(
         deltas["defences"] = def_deltas
 
     # 3. Resistance deltas
-    cand_res = candidate.get("resistances") or {}
+    cand_res = candidate_metrics.get("resistances") or {}
     eq_res = eq_metrics.get("resistances") or {}
     res_deltas: dict[str, int] = {}
     for elem in ("fire", "cold", "lightning", "chaos", "total_elemental_res"):
@@ -758,7 +767,7 @@ def compare_item_against_build(
         deltas["resistances"] = res_deltas
 
     # 4. Highlights deltas (Life, ES, Mana, Spirit, Movement Speed)
-    cand_hi = candidate.get("highlights") or {}
+    cand_hi = candidate_metrics.get("highlights") or {}
     eq_hi = eq_metrics.get("highlights") or {}
     hi_deltas: dict[str, int] = {}
     for key in ("max_life", "max_es", "max_mana", "spirit", "movement_speed"):
@@ -773,7 +782,6 @@ def compare_item_against_build(
     res_impact, warnings = _compute_resistance_impact(res_deltas, pob_res)
 
     # 6. Character impact from the user's own PoB2 (exact, when available)
-    character = character_impact_from_pob(pob_calc, matched_slot)
     character_missing: dict[str, Any] | None = None
     if character:
         deltas["character"] = character
@@ -790,15 +798,20 @@ def compare_item_against_build(
         )
 
     # 7. Verdict heuristic (transparent, deterministic)
-    verdict = "sidegrade"
+    verdict = "sidegrade" if equipped else "inspect"
     summary_parts: list[str] = []
 
     char_pct = character.get("dps_pct") if character else None
+    minion_dps = bool(character and character["dps_stat"] == "MinionDPS")
     if char_pct is not None:
         sign = "+" if char_pct > 0 else ""
-        summary_parts.append(f"{sign}{char_pct}% Character DPS (PoB2)")
+        metric = "Minion DPS" if minion_dps else "Character DPS"
+        summary_parts.append(f"{sign}{char_pct}% {metric} (PoB2)")
         if character.get("dps_after") == 0 and (character.get("dps_before") or 0) > 0:
-            warnings.insert(0, "Your main skill cannot use this item (PoB2: 0 DPS).")
+            warnings.insert(
+                0, "Minion DPS drops to zero (PoB2)." if minion_dps
+                else "Your main skill cannot use this item (PoB2: 0 DPS).",
+            )
     if "dps" in deltas:
         pct = deltas["dps"]["pct"]
         summary_parts.append(f"{'+' if pct > 0 else ''}{pct}% Weapon DPS")
@@ -810,7 +823,7 @@ def compare_item_against_build(
             and abs(pct - char_pct) >= _DPS_DISAGREE_GAP_PCT
         ):
             warnings.append(
-                f"Weapon DPS ({'+' if pct > 0 else ''}{pct}%) and character DPS "
+                f"Weapon DPS ({'+' if pct > 0 else ''}{pct}%) and {'minion' if minion_dps else 'character'} DPS "
                 f"({'+' if char_pct > 0 else ''}{char_pct}%) disagree: PoB2 recalculates the weapon from its "
                 "base type and mods, not from the damage in the item's header."
             )
@@ -825,7 +838,10 @@ def compare_item_against_build(
         if character.get("ele_res_delta") is not None:
             ele_res_delta = character["ele_res_delta"]
 
-    if char_pct is not None and abs(char_pct) >= _CHARACTER_DPS_THRESHOLD_PCT:
+    if char_pct is None and (pob_calc or {}).get("exact_metric"):
+        verdict = "inspect"
+        warnings.insert(0, "PoB2 could not compare the selected damage stat.")
+    elif char_pct is not None and abs(char_pct) >= _CHARACTER_DPS_THRESHOLD_PCT:
         verdict = "upgrade" if char_pct > 0 else "downgrade"
     elif "dps" in deltas and char_pct is None:
         pct = deltas["dps"]["pct"]
@@ -867,11 +883,8 @@ def compare_item_against_build(
         summary_parts.append(warnings[0])
 
     slot_label = SLOT_LABELS.get(matched_slot or "", matched_slot or "Equipped")
-    summary = (
-        f"vs. {slot_label} ({equipped.get('name')}): " + " · ".join(summary_parts)
-        if summary_parts
-        else f"Compared against {slot_label} ({equipped.get('name')})."
-    )
+    target = f"{slot_label} ({equipped.get('name')})" if equipped else slot_label
+    summary = f"vs. {target}: " + " · ".join(summary_parts) if summary_parts else f"Compared against {target}."
 
     return {
         "verdict": verdict,
@@ -893,7 +906,7 @@ def compare_item_against_build(
             "runes": equipped.get("runes") or [],
             "rune_mods": equipped.get("rune_mods") or [],
             "metrics": eq_metrics,
-        },
+        } if equipped else None,
         "deltas": deltas,
         "resistance_impact": res_impact,
         "warnings": warnings,

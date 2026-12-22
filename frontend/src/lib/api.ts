@@ -770,21 +770,32 @@ export interface OverlayBuildSummary {
   local_changes?: OverlayLocalChange[];
 }
 
+export type InventoryFocus = "auto" | "player" | "minion";
+
+export interface InventoryPreferences {
+  focus: InventoryFocus;
+  decisive: boolean;
+  revision: string;
+}
+
+export interface InventoryProfile extends InventoryPreferences {
+  name: string;
+  league: string;
+  level: number;
+  refresh: boolean;
+  trade: boolean;
+  traits: string[];
+  stale: boolean;
+  customizable: boolean;
+}
+
 export interface OverlayStateResponse {
   character_sync?: {
     source: string;
     state: string;
     snapshot_at: number | null;
   } | null;
-  inventory?: {
-    name: string;
-    league: string;
-    level: number;
-    refresh: boolean;
-    decisive?: boolean;
-    trade: boolean;
-    revision: string;
-  } | null;
+  inventory?: InventoryProfile | null;
   sessions: SessionSummary[];
   active_session: {
     id: string;
@@ -812,6 +823,24 @@ export async function getOverlayState(
   const res = await fetch(`${API_BASE}/api/overlay/state${qs}`);
   if (!res.ok) throw new Error(`Failed to fetch overlay state (${res.status})`);
   return res.json();
+}
+
+export async function updateInventoryProfile(
+  sessionId: string,
+  preferences: InventoryPreferences,
+): Promise<OverlayStateResponse> {
+  const res = await fetch(`${API_BASE}/api/overlay/inventory-profile/${encodeURIComponent(sessionId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(preferences),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : `No se pudo guardar el perfil (${res.status}).`);
+  }
+  const data: OverlayStateResponse = await res.json();
+  if (data.active_session?.id !== sessionId) throw new Error("Ha cambiado la sesión del personaje.");
+  return data;
 }
 
 export interface LootFilterProfile {
