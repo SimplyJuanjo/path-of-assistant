@@ -62,6 +62,71 @@ Un chat de grupo sirve para razonar sobre varias builds en este equipo. No da ac
 
 Los chats de proyecto usan los permisos de la instancia de Codex que los ejecuta. Si pides editar archivos o instalar programas, Codex puede hacerlo con esos permisos. El overlay inicia su propio proceso de Codex y no aprueba solicitudes de permisos por ti. Si un hilo ya abierto conserva instrucciones de una versión anterior, vuelve a enviar tu petición desde Quick AI después de reiniciar el overlay.
 
+## Marcas de mochila y alijo en Windows
+
+Con **Auto-Compare** activo, deja el cursor sobre un objeto de la mochila o de una pestaña normal del alijo y pulsa **Ctrl+C**. Cada copia marca una casilla y muestra debajo el motivo de la última sugerencia. Para objetos grandes, copia sobre la esquina superior izquierda para evitar marcas duplicadas. La leyenda y el interruptor están en **Build & HUD → Marcas de mochila y alijo**.
+
+El alijo está calibrado a 3440 × 1440 para las pestañas normales 1 a 4 de 12 × 12 situadas después de Currency, Essence, Gem y Runa. Se identifica el botón resaltado por su posición y color. Si cambia el orden o la interfaz, limpia las marcas y revisa la calibración. Las pestañas especiales y las cuadrículas de otros tamaños quedan fuera. Cuando el detector no identifica una pestaña, la copia sigue abriendo la comparación sin poner una marca en el alijo.
+
+Si una copia no aparece, comprueba en `backend/data/overlay.log` si se detectó la pulsación, si se recibió el objeto y si cayó dentro de la mochila. Una copia muy rápida también se puede reconocer cuando la ventana activa del juego es propietaria de la nueva copia. Si el texto tarda en estar disponible, la capa reintenta la lectura durante 400 ms. Al cambiar de ventana se cancela la espera.
+
+| Marca | Sugerencia para la campaña con esbirros |
+|---|---|
+| G verde | Guardar una mejora de PoB o un recurso |
+| C naranja | Craftear si te interesa el resultado simulado. Vuelve a copiar tras un intento |
+| P morada | Valorar para comerciar por las ofertas comparables |
+| D amarilla | Desencantar |
+| R azul | Reciclar por engarces o calidad |
+| V roja | Vender |
+| … celeste | Calculando con PoB o consultando ofertas |
+| ? rosa | Revisar o identificar. La marca ha terminado y debajo se indica el motivo |
+| M lavanda | Mantén el objeto equipado. Hay una pérdida clara en PoB y conviene revisar el nuevo antes de descartarlo |
+
+La primera línea muestra el estado y el precio si hay datos. La segunda explica la comparación. La X del panel y de la comparación vuelve al modo mini sin borrar las marcas. El botón de apagado del modo mini y **Salir del overlay** cierran la aplicación.
+
+### Modo directo
+
+Para probarlo con un personaje vinculado sin exportar un XML, añade el campo `inventory_profile` en `backend/data/app_settings.json` conservando los demás ajustes. Ejemplo con valores ficticios:
+
+```json
+{
+  "inventory_profile": {
+    "session": "ID de la sesión vinculada",
+    "name": "Nombre del personaje",
+    "league": "Nombre de la liga",
+    "decisive": true
+  }
+}
+```
+
+Consulta `active_session.id` en la respuesta de `GET /api/overlay/state` del servidor local para identificar la sesión. Usa el nombre y la liga exactos de la captura. El modo directo es opcional. Con `decisive` en `false`, las dudas se dejan para revisión. La consulta de precios tiene su propio interruptor y sigue desactivada por defecto. Este archivo es privado y está excluido de Git.
+
+**Crafteo.** Una pieza mágica o rara identificada que se descartaría puede recibir C. Se comprueban los modificadores explícitos, las familias ocupadas, los huecos habituales, el nivel de objeto y el nivel del personaje. PoB prueba un modificador adicional por escenario en una copia de la pieza. Se usa una tirada intermedia del mejor grado disponible entre los atributos considerados para esbirros y defensas. La pieza hipotética debe superar la comparación con lo equipado. Las mejoras que ya sirven conservan G. Se mantiene la sugerencia de crafteo si hay precio y se muestra el precio de la pieza sin modificar.
+
+La C indica potencial. El orbe propuesto tiene resultado aleatorio. El límite de un intento es una recomendación, sin estimación de probabilidades ni de rentabilidad. Se omite la simulación si no se puede verificar la pieza, la traducción, los huecos o la build. La ausencia de C no descarta otras recetas. Nunca se usan orbes automáticamente.
+
+Se activa por perfil con `inventory_profile.decisive` en la configuración local. **Build & HUD** indica si está activo. Mantiene G para mejoras y recursos y P para posibles ventas entre jugadores, únicos y modificadores especiales detectados. En las piezas corrientes sustituye M y las dudas de precio por una acción sobre la pieza copiada. Si tiene calidad o engarces, R. En los demás casos, D para raros y V para normales o mágicos. Los objetos sin identificar o irreconocibles pueden seguir en revisión.
+
+Para este perfil se considera mejora ganar un nivel de esbirros, 10 de espíritu, 5 % de vida efectiva o daño, 5 puntos de movimiento, 4 de bloqueo u 8 de una resistencia. Se descartan como mejoras los cambios que incumplen requisitos de atributos, pierden niveles de esbirros o espíritu, pierden al menos 8 puntos de una resistencia efectiva o reducen en 5 % o más la vida efectiva o el daño calculado. Si falta vida efectiva, se usa la suma de vida y escudo como aproximación. Cuando faltan datos de PoB o de traducción se usa el tipo y los atributos reconocidos. Se puede perder valor al seguir estas sugerencias. El jugador hace cada operación en el juego.
+
+Al abrir con `launch_overlay.vbs`, el lanzador oculto espera a que termine el proceso que ha abierto. Si devuelve un error y PoE 2 sigue abierto, intenta recuperar el overlay hasta dos veces. El cierre normal no reinicia nada. El registro `backend/data/overlay.log` conserva el inicio, la salida y el estado de las marcas entre sesiones.
+
+Al cerrar la mochila se conservan las marcas. Al abrirla para vender, desencantar o usar la mesa de reciclaje, vuelven a aparecer. En la pantalla calibrada de 3440 × 1440, con el juego en primer plano y marcas guardadas, se comprueban hasta nueve píxeles del borde de la mochila. Si se tapa el borde o usas otra escala, **Ctrl+Mayús+M** muestra u oculta las marcas manualmente.
+
+Al vender, desencantar, reciclar o mover una pieza, la marca desaparece tras dos lecturas seguidas del fondo vacío. La capa comprueba hasta seis puntos interiores por casilla marcada mientras ve la mochila. No guarda imágenes. Si el cursor o un panel tapa la casilla, despeja la zona. Un clic fallido conserva la marca.
+
+Si una pieza sustituye directamente a otra sin dejar la casilla vacía, pulsa **Ctrl+C** sobre la nueva. **Ctrl+Mayús+Z** borra la marca bajo el cursor. Con el cursor en el alijo, **Ctrl+Mayús+X** limpia la pestaña reconocida. En la mochila limpia la mochila. **Borrar todas las marcas** limpia también las pestañas ocultas. Las marcas se reinician al cambiar de sesión o de revisión de la build, o al salir del overlay. Una actualización de PoB sin cambios conserva las marcas.
+
+Cada pestaña y la mochila de 12 × 5 guardan sus marcas por separado. Mover el objeto entre ellas requiere volver a copiarlo en su destino. Pasa el cursor por una marca para recuperar su motivo.
+
+Si el perfil de inventario se vinculó al fork de PoB2, la sesión usa su última captura automática. Comprueba la hora en **Quick AI**. Al volver a abrir el fork, selecciona el personaje y activa **Auto-refresh (2 min)**. Puedes minimizarlo. Si la sesión sigue usando una copia pública, **Actualizar desde poe.ninja** permite renovarla. Las modificaciones locales con **Equipped** tienen prioridad. **Refresh PoB2** importa el XML guardado en disco y puede sustituir cambios. El asterisco junto al nivel de PoB indica que el último nivel conocido en juego es mayor. En ese caso las mejoras son provisionales. Solo el modo directo permite sugerencias de descarte con la copia anterior.
+
+PoB prueba las ranuras compatibles sobre la build seleccionada. La recomendación compara vida, escudo, vida efectiva, bloqueo, movimiento, resistencias efectivas, requisitos, espíritu, niveles de esbirros y daño cuando está disponible. El daño del esbirro seleccionado solo representa a ese esbirro. El color verde tiene prioridad sobre el morado. Revisa reservas, efectos especiales y posibles cambios de equipo posteriores a la exportación.
+
+Con **Live price check** activado, el asistente consulta ofertas de la misma liga para únicos identificados y para raros o mágicos con base y al menos dos modificadores comparables. Usa una selección de hasta tres modificadores para estimar la mediana de las ofertas más baratas en una moneda. Los umbrales orientativos independientes son 5 exaltados, 5 de caos o 0,1 divinos. Los importes son precios pedidos. Una muestra escasa, parcial, ambigua o sin precio fiable nunca se interpreta como valor cero.
+
+La API de comercio no está aprobada por GGG. Puedes desactivarla en los ajustes de la aplicación. Hay un límite local de cuatro búsquedas nuevas por minuto y una caché de cinco minutos. Si se alcanza el límite, vuelve a copiar el objeto pasado el tiempo indicado.
+
 ## Instalar desde este fork
 
 Clona el repositorio y sigue la instalación manual de [SETUP.md](SETUP.md) para el entorno completo, con Python 3.11 o posterior, Node, WebView2 y Codex autenticado. Compila el frontend con `npm ci` y `npm run build` en `frontend`. Abre la raíz del repositorio como proyecto local de Codex. Se necesita una versión con `codex app-server`, los métodos de proyectos y los enlaces `codex://`.

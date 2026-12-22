@@ -143,6 +143,20 @@ export default function ComparisonCard({
         </div>
       </div>
 
+      {comparison.craft && (
+        <section className="space-y-1 rounded-lg border border-orange-400/40 bg-orange-950/30 px-3 py-2 text-[12px] leading-relaxed text-orange-100">
+          <div className="flex items-center justify-between gap-2 font-semibold text-orange-300">
+            <span>C · Craftear</span>
+            <span>Tope sugerido de 1 orbe {comparison.craft.orb}</span>
+          </div>
+          <p>Ya tiene {comparison.craft.keep}. Huecos libres estimados · {comparison.craft.prefix} de prefijo y {comparison.craft.suffix} de sufijo.</p>
+          <p>Si sale el {comparison.craft.affix} de <strong>{comparison.craft.target}</strong>
+            {comparison.craft.ehp != null && <> · {comparison.craft.ehp > 0 ? "+" : ""}{comparison.craft.ehp} % de vida efectiva</>}
+          </p>
+          <p className="text-orange-200/90">{comparison.craft.impact}</p>
+          <p className="text-[11px] text-orange-100/70">Resultado aleatorio. Vuelve a copiar con Ctrl+C tras el intento. La comparación inferior muestra la pieza actual.</p>
+        </section>
+      )}
       {/* Item Header */}
       <div className="rounded-lg border border-[#3d2324] bg-[#110809] p-3">
         <div className="flex items-start justify-between gap-2">

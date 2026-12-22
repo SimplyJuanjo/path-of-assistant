@@ -691,6 +691,18 @@ export interface OverlayLocalChange {
 }
 
 export interface OverlayComparisonResult {
+  craft?: {
+    ilvl: number;
+    keep: string;
+    target: string;
+    orb: string;
+    affix: string;
+    prefix: number;
+    suffix: number;
+    impact: string;
+    ehp: number | null;
+    slot: string;
+  };
   verdict: "upgrade" | "sidegrade" | "downgrade" | "inspect";
   /** Set once this item was equipped into the session build. */
   applied?: OverlayLocalChange;
@@ -759,6 +771,20 @@ export interface OverlayBuildSummary {
 }
 
 export interface OverlayStateResponse {
+  character_sync?: {
+    source: string;
+    state: string;
+    snapshot_at: number | null;
+  } | null;
+  inventory?: {
+    name: string;
+    league: string;
+    level: number;
+    refresh: boolean;
+    decisive?: boolean;
+    trade: boolean;
+    revision: string;
+  } | null;
   sessions: SessionSummary[];
   active_session: {
     id: string;

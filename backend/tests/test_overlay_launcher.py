@@ -12,6 +12,44 @@ import pytest
 import overlay_app
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop launcher")
+@pytest.mark.parametrize("exit_code,game,expected", [(0, True, 1), (7, True, 3), (7, False, 1)])
+def test_shortcut_retries_only_failed_windows_in_game(tmp_path, exit_code, game, expected):
+    (tmp_path / "backend/.venv/Scripts").mkdir(parents=True)
+    (tmp_path / "backend/data").mkdir()
+    (tmp_path / "backend/.venv/Scripts/pythonw.exe").touch()
+    launcher = (Path(overlay_app.__file__).resolve().parents[1] / "launch_overlay.ps1").read_text()
+    (tmp_path / "launch_overlay.ps1").write_text(
+        launcher.replace("PathOfAssistantOverlayLaunch", f"InventoryRetryTest{os.getpid()}")
+    )
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$global:attempts = 0
+function Get-NetTCPConnection { }
+function Get-Process {
+    param($Name)
+    if ($Name -contains 'PathOfExile*' -and GAME_ACTIVE) { return @{Id=44} }
+}
+function Start-Sleep { }
+function Start-Process {
+    $global:attempts++
+    if ($global:attempts -gt 3) { throw 'Unbounded retries' }
+    $child = Microsoft.PowerShell.Management\Start-Process -FilePath powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile -NonInteractive -Command "exit CHILD_EXIT"'
+    $child.WaitForExit()
+    return $child
+}
+& .\launch_overlay.ps1
+if ($global:attempts -ne EXPECTED_COUNT) { throw "Attempts: $global:attempts" }
+"""
+    script = (script.replace("CHILD_EXIT", str(exit_code)).replace("EXPECTED_COUNT", str(expected))
+              .replace("GAME_ACTIVE", "$true" if game else "$false"))
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        cwd=tmp_path, creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

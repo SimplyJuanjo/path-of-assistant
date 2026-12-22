@@ -334,10 +334,24 @@ class SessionStore:
         with self._connect() as conn:
             conn.execute("DELETE FROM pob_sync_links WHERE session_id=?", (sid,))
 
-    def save_character_snapshot(self, sid: str, snapshot, source: str, build: dict, memory: dict) -> str:
+    def save_character_snapshot(self, sid: str, snapshot, source: str, build: dict, memory: dict,
+                                *, replace_remote: dict | None = None) -> str:
         """Check identity, age and the current build under the same write lock as the update."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if replace_remote is not None:
+                # First automatic import: only replace the exact public copy we just compared.
+                old = conn.execute("SELECT loaded_build_json FROM sessions WHERE id=?", (sid,)).fetchone()
+                if (not old or not replace_remote.get("inventory_remote") or replace_remote.get("local_changes")
+                        or _load_build(old[0] or "{}") != replace_remote
+                        or build.get("url") != "pob2://linked/" + snapshot.identity
+                        or source != "pob_auto"):
+                    return "manual_build"
+                if not conn.execute(
+                    "INSERT OR IGNORE INTO pob_sync_links(session_id,identity,name,league) VALUES(?,?,?,?)",
+                    (sid, snapshot.identity, snapshot.name, snapshot.league),
+                ).rowcount:
+                    return "other_character"
             row = conn.execute(
                 "SELECT l.*, s.loaded_build_json, s.character_memory FROM pob_sync_links l "
                 "JOIN sessions s ON s.id=l.session_id WHERE l.session_id=?", (sid,),
@@ -345,7 +359,7 @@ class SessionStore:
             if not row or row["identity"] != snapshot.identity or row["league"] != snapshot.league:
                 return "other_character"
             current = _load_build(row["loaded_build_json"] or "{}")
-            if current and current.get("url") != build["url"]:
+            if replace_remote is None and current and current.get("url") != build["url"]:
                 return "manual_build"
             if row["snapshot_at"] and snapshot.mtime < row["snapshot_at"]:
                 return "stale"
@@ -355,6 +369,8 @@ class SessionStore:
                              (snapshot.mtime, source, snapshot.name, sid))
                 return "unchanged"
             now = time.time()
+            if current.get("local_file"):
+                build = {**build, "local_file": current["local_file"]}
             encoded = json.dumps(build, ensure_ascii=False, allow_nan=False)
             conn.execute(
                 "UPDATE pob_sync_links SET fingerprint=?,snapshot_at=?,updated_at=?,source=?,name=?,build_json=? "

@@ -29,6 +29,7 @@ from app import codex_chats
 from app.app_settings import apply_saved_cli_choices, router as app_settings_router
 from app.local_voice import router as voice_router
 from app.loot_filter import FilterError, LootFilter
+from app.inventory_craft import suggest as suggest_craft
 from app.build_guide import MAX_UPLOAD_BYTES, build_level, guide_view, parse_guide, suggest_stage
 from app.cache import cache
 from app.cli_models import list_cli_models
@@ -42,6 +43,7 @@ from app.item_compare import (
     normalise_slot,
 )
 from app.item_parser import NOT_AN_ITEM_MESSAGE, looks_like_item_copy, parse_poe2_items, parse_single_item
+from app import inventory_advice
 from app.item_ratings import rate_equipped_items
 from app.item_translate import (
     TRANSLATE_TIMEOUT_S,
@@ -241,6 +243,8 @@ class GuideStageRequest(BaseModel):
 
 
 class OverlayCompareRequest(BaseModel):
+    inventory: bool = False
+    background: bool = False
     raw_text: str = Field(..., min_length=1, max_length=20000)
     session_id: str | None = None
     slot_override: str | None = None
@@ -1047,6 +1051,19 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
     same_session = not session_id or overlay_hub.latest_comparison_meta.get("session_id") == session_id
     build_summary = _hud_build((active_session or {}).get("loaded_build"), active_session)
     sync = _linked_character(active_session)
+    inventory = None
+    if active_session and active_session.get("loaded_build"):
+        lb = active_session["loaded_build"]
+        profile = inventory_advice.profile_for(lb, client_log_state, session_id=active_session["id"],
+                                               get_link=session_store.pob_link)
+        if profile:
+            inventory = {
+                "name": profile["name"], "league": profile["league"], "level": profile["level"],
+                "refresh": inventory_advice.can_refresh(profile, lb, active_session["id"]),
+                "trade": inventory_advice.trade_price.price_check_enabled(),
+                "decisive": profile.get("decisive") is True,
+                "revision": Path(lb.get("pob_xml_path") or "").stem,
+            }
 
     return {
         "sessions": session_store.list_sessions(),
@@ -1064,6 +1081,7 @@ async def overlay_state_endpoint(session_id: str | None = Query(default=None)):
         "build": build_summary,
         "character_sync": sync.get("character_sync"),
         "actual_character": _hud_build(sync.get("actual_character")),
+        "inventory": inventory,
         "client_log": client_log_state,
         "preferences": dict(overlay_hub.preferences),
         "latest_comparison": overlay_hub.latest_comparison if same_session else None,
@@ -1233,7 +1251,26 @@ async def overlay_compare_item_endpoint(req: OverlayCompareRequest):
     Without a PoB2 character result the comparison carries ``character_unavailable``
     (``{"code", "message", ...}``, see ``item_compare.CHARACTER_UNAVAILABLE_MESSAGES``).
     """
-    return await _compare_item(req)
+    return await _compare_item(req, publish=not (req.inventory and req.background))
+
+
+@app.post("/api/overlay/inventory-price")
+async def inventory_price(req: OverlayCompareRequest):
+    """Only price translated equipment for the same, explicitly selected PoB save."""
+    if not req.session_id or not looks_like_item_copy(req.raw_text):
+        return {"label": "sin perfil"}
+    session = session_store.get_session(req.session_id, include_messages=False, include_build=True)
+    profile = inventory_advice.profile_for((session or {}).get("loaded_build"), overlay_hub.poll_client_log(),
+                                           session_id=req.session_id, get_link=session_store.pob_link)
+    if not profile:
+        return {"label": "sin liga vinculada"}
+    text = req.raw_text
+    if not is_english_item(text):
+        translated = translate_item_offline(text)
+        if not translated.get("ok"):
+            return {"label": "traducción incompleta"}
+        text = translated["text"]
+    return await inventory_advice.quote(parse_single_item(text), profile.get("league"))
 
 
 # How long a chat answer waits for the AI translation of an item the game text table does not cover
@@ -1316,6 +1353,11 @@ async def _compare_item(
         raise HTTPException(status_code=404, detail="That session does not exist.")
     active_session = _resolve_active_overlay_session(req.session_id)
     loaded_build = active_session.get("loaded_build") if active_session else None
+    profile = inventory_advice.profile_for(
+        loaded_build, overlay_hub.poll_client_log(), session_id=(active_session or {}).get("id"),
+        get_link=session_store.pob_link,
+    ) if req.inventory else {}
+    quick = inventory_advice.quick_advice(req.raw_text, loaded_build, profile) if req.inventory else None
     # Exact character stats from the user's own PoB2 install; ``reason`` says why there are none
     pob_calc = None
     build_xml = None
@@ -1332,7 +1374,7 @@ async def _compare_item(
         if not build_xml:
             reason = character_unavailable("no_pob2_snapshot" if _is_pob2_build(loaded_build) else "not_pob2_build")
     pob_text = None
-    if build_xml:
+    if build_xml and not quick:
         if is_english_item(req.raw_text):
             pob_text = req.raw_text
         else:
@@ -1369,6 +1411,41 @@ async def _compare_item(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    advice = None
+    if req.inventory:
+        try:
+            english = pob_text
+            if not english and not build_xml and not quick:
+                translated_item = ({"ok": True, "text": req.raw_text} if is_english_item(req.raw_text)
+                                   else translate_item_offline(req.raw_text))
+                if translated_item.get("ok"):
+                    english = translated_item["text"]
+            advice = quick or inventory_advice.assess(req.raw_text, english, loaded_build, pob_calc, profile)
+            if not quick and advice["code"] in ("D", "R", "V") and profile.get("decisive"):
+                try:
+                    plan = await asyncio.to_thread(suggest_craft, pob_engine, build_xml, english,
+                                                   loaded_build, pob_calc, profile, advice)
+                except Exception:
+                    logger.exception("Could not simulate an extra affix")
+                    plan = None
+                if plan:
+                    impact = f" · {plan['ehp']:+g}% vida efectiva" if plan["ehp"] is not None else ""
+                    advice.update(code="C", slot=plan["slot"], decisive=True, craft=plan,
+                                  reason=f"Tope 1 orbe {plan['orb']} · si sale {plan['target']}{impact}")
+            slot = advice.get("slot")
+            if (not req.slot_override and slot and slot != comparison.get("matched_slot")
+                    and slot in {s["slot"] for s in comparison.get("available_slots", [])}):
+                comparison = compare_item_against_build(
+                    req.raw_text, loaded_build=loaded_build, slot_override=slot, pob_calc=pob_calc,
+                )
+            if advice.get("craft"):
+                comparison["craft"] = advice["craft"]
+            if quick and quick.get("slot") and quick["code"] == "V":
+                comparison["verdict"] = "downgrade"
+                comparison["summary"] = quick["reason"]
+        except Exception:
+            logger.exception("Could not evaluate inventory item")
+
     _annotate_comparison(comparison, reason, translation)
     # Which session's build this was compared against: "Equipped" goes into that same build
     comparison["session_id"] = active_session["id"] if active_session else None
@@ -1402,10 +1479,10 @@ async def _compare_item(
         )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
-    return {
-        "session_id": active_session["id"] if active_session else None,
-        "comparison": comparison,
-    }
+    response = {"session_id": active_session["id"] if active_session else None, "comparison": comparison}
+    if advice:
+        response["advice"] = advice
+    return response
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1416,6 +1493,38 @@ EQUIP_LAST_COMPARED_MAX_AGE_S = 15 * 60
 _PAPERDOLL_TO_POB_SLOT = {paperdoll: pob for pob, paperdoll in POB_SLOT_MAP.items()}
 # One build change at a time: an equip reads, changes and stores the session build
 _local_change_lock = asyncio.Lock()
+
+
+@app.post("/api/overlay/refresh-profile")
+async def refresh_inventory_profile(session_id: str = Query(...)):
+    """Refresh only this session's public import, leaving PoB's own XML untouched."""
+    session = session_store.get_session(session_id, include_messages=False, include_build=True)
+    build = (session or {}).get("loaded_build") or {}
+    profile = inventory_advice.profile_for(build, overlay_hub.poll_client_log())
+    if not inventory_advice.can_refresh(profile, build, session_id):
+        raise HTTPException(409, "Se conserva la build local.")
+    try:
+        xml = await inventory_advice.public_xml(profile)
+        if xml.strip() == (read_build_xml(build) or "").strip():
+            return {"changed": False, "level": build["level"]}
+        new = await rebuild_build_from_xml(xml, {**build, "title": ""})
+    except Exception as exc:
+        raise HTTPException(502, "Perfil no disponible. Se conserva la última copia.") from exc
+    if (new.get("ascendancy") != build.get("ascendancy") or not new.get("pob_xml_path")
+            or int(new.get("level") or 0) < int(build["level"])
+            or not new["variants"][0].get("items")):
+        raise HTTPException(409, "El perfil está incompleto o es anterior a tu copia.")
+    async with _local_change_lock:
+        current = session_store.get_session(session_id, include_messages=False, include_build=True)
+        if not current or current.get("loaded_build") != build:
+            raise HTTPException(409, "La build ha cambiado. Se conserva tu equipo local.")
+        new["inventory_remote"] = True
+        session_store.update_session(
+            session_id, loaded_build=new, env_title=new["title"],
+            title=_synced_title(current["title"], current["env_title"], new["title"]),
+            character_memory={**current["character_memory"], **_character_memory_from_build(new)},
+        )
+    return {"changed": True, "level": new["level"]}
 
 
 class LocalChangeRefused(Exception):
